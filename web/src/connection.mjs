@@ -29,12 +29,12 @@ export const blank = (type = "mysql") => ({
   path: "",
 });
 export function parseDSN(value) {
-  if (value.includes("#")) throw Error("DSN 中的 # 必须编码为 %23");
+  if (value.includes("#")) throw Error("Encode # as %23 in the DSN");
   const type = value.split("://")[0];
   validateParams(
     value.includes("?") ? value.slice(value.indexOf("?") + 1) : "",
   );
-  if (!Object.hasOwn(ports, type)) throw Error("不支持的数据库类型");
+  if (!Object.hasOwn(ports, type)) throw Error("Unsupported database type");
   if (type === "sqlite") {
     const raw = value.slice(9),
       i = raw.indexOf("?"),
@@ -66,12 +66,12 @@ export function parseDSN(value) {
   };
 }
 export function buildDSN(c) {
-  if (!Object.hasOwn(ports, c.type)) throw Error("不支持的数据库类型");
+  if (!Object.hasOwn(ports, c.type)) throw Error("Unsupported database type");
   validateParams(c.params);
-  if (c.params.includes("#")) throw Error("参数中的 # 必须编码为 %23");
+  if (c.params.includes("#")) throw Error("Encode # as %23 in parameters");
   if (c.type === "sqlite") {
     if (c.sqliteMode === "file" && !c.path.trim())
-      throw Error("请输入 SQLite 文件路径");
+      throw Error("Enter a SQLite file path");
     return (
       "sqlite://" +
       (c.sqliteMode === "memory"
@@ -80,9 +80,9 @@ export function buildDSN(c) {
       (c.params ? "?" + c.params : "")
     );
   }
-  if (!c.host.trim()) throw Error("请输入主机");
+  if (!c.host.trim()) throw Error("Enter a host");
   if (!/^\d+$/.test(c.port) || +c.port < 1 || +c.port > 65535)
-    throw Error("端口必须为 1–65535");
+    throw Error("Port must be 1–65535");
   const host = c.host.includes(":")
     ? "[" + c.host.replace(/^\[|\]$/g, "") + "]"
     : c.host;
@@ -122,8 +122,8 @@ export function newInstance() {
     id: "db-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12),
     name: "",
     memo: "",
-    dsn: buildDSN({ ...blank(), ...suggestions("mysql") }),
-    connection: { ...blank(), ...suggestions("mysql") },
+    dsn: "sqlite://:memory:",
+    connection: { ...blank("sqlite"), sqliteMode: "memory" },
     suffix: crypto.randomUUID().replaceAll("-", "").slice(0, 3),
     replace: true,
   };
@@ -217,8 +217,8 @@ export function optionsFor(type) {
 }
 export function validateParams(params) {
   if (/[\s,#]/.test(params))
-    throw Error("参数请用 & 分隔，空格、逗号和 # 等字符须百分号编码");
-  if (/%(?![\da-f]{2})/i.test(params)) throw Error("无效的百分号编码");
+    throw Error("Separate parameters with &; URL-encode spaces, commas and #");
+  if (/%(?![\da-f]{2})/i.test(params)) throw Error("Invalid percent encoding");
   const known = new Set([
     "sslmode",
     "mode",
@@ -233,11 +233,11 @@ export function validateParams(params) {
   for (const [key] of new URLSearchParams(params)) {
     const normalized = key.toLowerCase();
     if (known.has(normalized) && seen.has(normalized))
-      throw Error(`参数 ${key} 只能填写一次`);
+      throw Error(`Parameter ${key} must appear only once`);
     seen.add(normalized);
   }
   for (const pair of params.split("&").filter(Boolean)) {
-    if (!pair.includes("=")) throw Error("参数须为 key=value");
+    if (!pair.includes("=")) throw Error("Parameters must use key=value");
   }
 }
 export function liveConnection(connection) {
@@ -248,35 +248,35 @@ export function liveConnection(connection) {
   }
 }
 export function optionHint(key, value) {
-  if (!value) return "不传此参数，使用驱动默认行为";
+  if (!value) return "Omitted; uses driver defaults";
   const hints = {
     sslmode: {
-      disable: "不启用 TLS",
-      allow: "优先不加密，按服务端要求尝试 TLS",
-      prefer: "优先 TLS，失败可回退不加密",
-      require: "要求加密；不校验主机名，证书校验依驱动配置",
-      "verify-ca": "加密并校验证书签发链",
-      "verify-full": "加密并校验证书与主机名",
+      disable: "TLS disabled",
+      allow: "Prefer plaintext; try TLS if required",
+      prefer: "Prefer TLS; plaintext fallback allowed",
+      require: "Require encryption; hostname not checked",
+      "verify-ca": "Encrypt and verify certificate authority",
+      "verify-full": "Encrypt and verify certificate and hostname",
     },
     tls: {
-      true: "启用 TLS 并校验证书",
-      false: "不启用 TLS",
-      "skip-verify": "启用 TLS 但不校验证书",
-      preferred: "优先 TLS，允许回退不加密",
+      true: "Enable TLS and verify certificate",
+      false: "TLS disabled",
+      "skip-verify": "TLS without certificate verification",
+      preferred: "Prefer TLS; plaintext fallback allowed",
     },
     mode: {
-      ro: "只读打开已有文件",
-      rw: "读写打开已有文件",
-      rwc: "读写打开，允许创建文件",
-      memory: "使用内存数据库，关闭后丢失",
+      ro: "Open existing file read only",
+      rw: "Open existing file read/write",
+      rwc: "Read/write; create if missing",
+      memory: "In-memory; lost when closed",
     },
-    cache: { shared: "连接间共享缓存", private: "连接使用独立缓存" },
+    cache: { shared: "Shared cache", private: "Private cache" },
     encrypt: {
-      true: "要求加密",
-      false: "不要求全程加密",
-      strict: "严格加密模式，需服务端支持",
+      true: "Require encryption",
+      false: "Encryption not required",
+      strict: "Strict encryption; server support required",
     },
-    secure: { true: "启用 TLS", false: "不启用 TLS" },
+    secure: { true: "Enable TLS", false: "TLS disabled" },
   };
-  return hints[key]?.[value] || "按所选值传递给数据库驱动";
+  return hints[key]?.[value] || "Pass the selected value to the driver";
 }

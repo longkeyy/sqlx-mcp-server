@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Input, Select, Switch, Alert, Button, Tag, Space } from "antd";
+import { Input, Radio, Popover, Switch, Alert, Button, Tag, Space } from "antd";
 import {
   optionHint,
   ports,
@@ -16,7 +16,8 @@ import {
 export default function ConnectionFields({ form, set }) {
   const c = form.connection || blank();
   const [result, R] = useState(null),
-    [loading, L] = useState(false);
+    [loading, L] = useState(false),
+    [picker, P] = useState(false);
   const serial = useRef(0);
   const target = form.edit && !form.replace ? "existing:" + form.id : form.dsn;
   useEffect(() => {
@@ -36,7 +37,7 @@ export default function ConnectionFields({ form, set }) {
   const update = (key, value) => change({ ...c, [key]: value });
   const example =
     c.type === "sqlite"
-      ? "sqlite:///data/app.db 或 sqlite://:memory:"
+      ? "sqlite:///data/app.db or sqlite://:memory:"
       : `${c.type}://user:password@localhost:${ports[c.type]}${c.type === "sqlserver" ? "?database=app" : "/app"}`;
   async function testConnection() {
     const id = ++serial.current;
@@ -46,7 +47,7 @@ export default function ConnectionFields({ form, set }) {
       const unchanged = form.edit && !form.replace;
       if (!unchanged) {
         if (form.parseError || !form.dsn)
-          throw Error(form.parseError || "请输入有效连接字符串");
+          throw Error(form.parseError || "Enter a valid connection string");
         parseDSN(form.dsn);
       }
       const response = await fetch(
@@ -63,8 +64,8 @@ export default function ConnectionFields({ form, set }) {
       if (id !== serial.current) return;
       R(
         response.ok && data.ok
-          ? { ok: true, message: "连接成功" }
-          : { ok: false, message: data.error || "连接失败" },
+          ? { ok: true, message: "Connected" }
+          : { ok: false, message: data.error || "Connection failed" },
       );
     } catch (e) {
       if (id === serial.current) R({ ok: false, message: e.message });
@@ -76,11 +77,11 @@ export default function ConnectionFields({ form, set }) {
     <>
       {form.edit && (
         <>
-          <Alert message="默认保留现有连接。凭据不会回传；替换时请完整填写新连接，空密码表示使用空密码。" />
+          <Alert message="Keep existing connection. Replacing requires full credentials." />
           <label>
-            替换连接{" "}
+            Replace connection{" "}
             <Switch
-              aria-label="替换连接"
+              aria-label="Replace connection"
               data-testid="connection-replace"
               checked={!!form.replace}
               onChange={(replace) => {
@@ -88,7 +89,10 @@ export default function ConnectionFields({ form, set }) {
                 set({
                   ...form,
                   replace,
-                  ...liveConnection({ ...blank(), ...suggestions("mysql") }),
+                  ...liveConnection({
+                    ...blank("sqlite"),
+                    sqliteMode: "memory",
+                  }),
                 });
               }}
             />
@@ -97,44 +101,91 @@ export default function ConnectionFields({ form, set }) {
       )}
       {(!form.edit || form.replace) && (
         <>
-          <label htmlFor="connection-type-input">
-            数据库类型
-            <Select
-              id="connection-type-input"
-              virtual={false}
-              aria-label="数据库类型"
+          <label>Database type</label>
+          <Popover
+            trigger="click"
+            open={picker}
+            onOpenChange={P}
+            placement="bottomLeft"
+            content={
+              <div className="database-picker-groups">
+                {Object.entries({
+                  "MySQL-compatible": [
+                    "mysql",
+                    "mariadb",
+                    "percona",
+                    "tidb",
+                    "doris",
+                    "oceanbase",
+                    "starrocks",
+                  ],
+                  "PostgreSQL-compatible": [
+                    "postgres",
+                    "cockroach",
+                    "greenplum",
+                    "opengauss",
+                    "mogdb",
+                  ],
+                  Other: ["sqlite", "sqlserver", "clickhouse"],
+                }).map(([group, types]) => (
+                  <div key={group} role="group" aria-label={group}>
+                    <p>{group}</p>
+                    <div className="database-picker">
+                      {types.map((type) => (
+                        <Button
+                          key={type}
+                          title={type}
+                          type={
+                            (c.type === "postgresql" ? "postgres" : c.type) ===
+                            type
+                              ? "primary"
+                              : "default"
+                          }
+                          onClick={() => {
+                            change(switchType(c, type));
+                            P(false);
+                          }}
+                        >
+                          {labels[type]}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            }
+          >
+            <Button
               data-testid="connection-type"
-              style={{ width: "100%" }}
-              value={c.type}
-              options={Object.keys(ports)
-                .filter((t) => t !== "postgresql" || c.type === "postgresql")
-                .map((value) => ({
-                  value,
-                  label: labels[value],
-                  title: value,
-                }))}
-              onChange={(type) => change(switchType(c, type))}
-            />
-          </label>
+              aria-label="Database type"
+              aria-expanded={picker}
+            >
+              {labels[c.type]} ▾
+            </Button>
+          </Popover>
           {c.type === "sqlite" ? (
             <>
-              <label htmlFor="connection-storage-input">
-                存储方式
-                <Select
-                  id="connection-storage-input"
-                  data-testid="connection-storage"
-                  aria-label="SQLite 存储方式"
-                  value={c.sqliteMode}
-                  options={[
-                    { value: "file", label: "文件" },
-                    { value: "memory", label: "内存（关闭连接后丢失）" },
-                  ]}
-                  onChange={(v) => update("sqliteMode", v)}
-                />
-              </label>
+              <label>Storage</label>
+              <Radio.Group
+                data-testid="connection-storage"
+                aria-label="SQLite storage"
+                value={c.sqliteMode}
+                onChange={(e) => update("sqliteMode", e.target.value)}
+                optionType="button"
+                buttonStyle="solid"
+                options={[
+                  { value: "memory", label: "Memory" },
+                  { value: "file", label: "File" },
+                ]}
+              />
+              <p>
+                {c.sqliteMode === "memory"
+                  ? "Memory: cleared when connections close"
+                  : "File: server-side path"}
+              </p>
               {c.sqliteMode === "file" && (
                 <label>
-                  服务器文件路径
+                  File path
                   <Input
                     data-testid="connection-path"
                     value={c.path}
@@ -147,11 +198,11 @@ export default function ConnectionFields({ form, set }) {
           ) : (
             <div className="connection-grid">
               {[
-                ["host", "主机"],
-                ["port", "端口"],
-                ["user", "用户名"],
-                ["password", "密码"],
-                ["database", "目标数据库名"],
+                ["host", "Host"],
+                ["port", "Port"],
+                ["user", "Username"],
+                ["password", "Password"],
+                ["database", "Database"],
               ].map(([key, label]) => (
                 <label key={key}>
                   {label}
@@ -174,7 +225,7 @@ export default function ConnectionFields({ form, set }) {
           )}
           {c.type === "sqlserver" && (
             <label>
-              SQL Server 实例（可选）
+              SQL Server instance (optional)
               <Input
                 value={c.instance}
                 onChange={(e) => update("instance", e.target.value)}
@@ -182,7 +233,7 @@ export default function ConnectionFields({ form, set }) {
             </label>
           )}
           <details>
-            <summary>高级连接参数</summary>
+            <summary>Advanced parameters</summary>
             {Object.entries(optionsFor(c.type)).map(([key, values]) => {
               const selected = new URLSearchParams(c.params).get(key) || "";
               return (
@@ -212,7 +263,7 @@ export default function ConnectionFields({ form, set }) {
                           }
                         }}
                       >
-                        {value || "默认（不传）"}
+                        {value || "Default (omit)"}
                       </Tag.CheckableTag>
                     ))}
                   </Space>
@@ -221,7 +272,7 @@ export default function ConnectionFields({ form, set }) {
               );
             })}
             <label>
-              完整连接参数
+              Parameters
               <Input
                 data-testid="connection-params"
                 value={c.params}
@@ -229,12 +280,12 @@ export default function ConnectionFields({ form, set }) {
               />
             </label>
             <p>
-              使用 &amp; 分隔 key=value，例如
-              application_name=my%20app&amp;connect_timeout=10。空格和逗号等值请百分号编码，勿用空格或逗号分隔参数。未知参数会保留；切换数据库类型后请确认自定义参数适用于新数据库。
+              key=value&amp;key2=value2. URL-encode spaces and special
+              characters.
             </p>
           </details>
           <label>
-            连接字符串（明文，可直接编辑或粘贴）
+            Connection string (paste here)
             <Input
               data-testid="instance-dsn"
               value={form.dsn}
@@ -255,11 +306,6 @@ export default function ConnectionFields({ form, set }) {
             />
           </label>
           {form.parseError && <Alert type="error" message={form.parseError} />}
-          <p>
-            示例：{example}。
-            {c.type !== "sqlite" &&
-              "用户名和数据库为常用建议，可按实际配置修改；目标数据库必须已存在，不会自动创建。不会自动填入密码。连接字符串包含凭据，请勿分享。"}
-          </p>
         </>
       )}
       <Button
@@ -270,7 +316,7 @@ export default function ConnectionFields({ form, set }) {
         }
         onClick={testConnection}
       >
-        测试连接
+        Test connection
       </Button>
       {result && (
         <Alert

@@ -55,3 +55,30 @@ pre {
     grid-template-columns: 1fr;
   }
 }
+.database-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(95px, 1fr));
+  gap: 8px;
+  max-width: 360px;
+}
+.database-picker {
+  max-width: calc(100vw - 48px);
+}
+@media (max-width: 600px) {
+  .database-picker {
+    grid-template-columns: repeat(2, minmax(95px, 1fr));
+  }
+}
+.database-picker-groups {
+  max-height: 50vh;
+  overflow-y: auto;
+  padding: 0 4px;
+}
+.database-picker-groups p {
+  margin: 8px 0;
+}
+@media (max-width: 600px) {
+  .database-picker-groups {
+    max-height: 40vh;
+  }
+}

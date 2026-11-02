@@ -32,6 +32,11 @@ test("structured connection defaults, paste, generated identity and editing", as
   });
   await page.goto(process.env.BASE_URL);
   await page.getByTestId("instance-add").click();
+  await expect(page.getByTestId("instance-dsn")).toHaveValue(
+    "sqlite://:memory:",
+  );
+  await page.getByTestId("connection-type").click();
+  await page.getByTitle("mysql", { exact: true }).click();
   await expect(page.getByTestId("connection-port")).toHaveValue("3306");
   await page.getByTestId("connection-type").click();
   await page.getByTitle("postgres", { exact: true }).click();
@@ -47,7 +52,7 @@ test("structured connection defaults, paste, generated identity and editing", as
   expect(last.dsn).toContain("custom=1");
   expect(last.name).toMatch(/^postgresql-alice-5433-[a-f0-9]{3}$/);
   expect(last.id).toMatch(/^db-[a-f0-9]{12}$/);
-  await page.getByRole("button", { name: /编.*辑/ }).click();
+  await page.getByRole("button", { name: /Edit/ }).click();
   await expect(page.getByTestId("instance-dsn")).toHaveCount(0);
   await page.getByTestId("instance-name").fill("renamed");
   await page.getByTestId("instance-save").click();
@@ -57,6 +62,13 @@ test("structured connection defaults, paste, generated identity and editing", as
   await page.getByTestId("connection-type").click();
   await page.getByTitle("sqlite", { exact: true }).click();
   await expect(page.getByTestId("connection-host")).toHaveCount(0);
+  await page
+    .getByTestId("connection-storage")
+    .getByText("File", { exact: true })
+    .click();
+  await expect(
+    page.getByRole("radio", { name: "File", exact: true }),
+  ).toBeChecked();
   await page.getByTestId("connection-path").fill("/data/app.db");
   await page.getByTestId("instance-save").click();
   await expect(page.getByTestId("instance-save")).toBeHidden();
@@ -65,8 +77,13 @@ test("structured connection defaults, paste, generated identity and editing", as
   await page.getByTestId("instance-add").click();
   await page.getByTestId("connection-type").click();
   await page.getByTitle("sqlite", { exact: true }).click();
-  await page.getByTestId("connection-storage").click();
-  await page.getByTitle("内存（关闭连接后丢失）", { exact: true }).click();
+  await page
+    .getByTestId("connection-storage")
+    .getByText("Memory", { exact: true })
+    .click();
+  await expect(
+    page.getByRole("radio", { name: "Memory", exact: true }),
+  ).toBeChecked();
   await expect(page.getByTestId("connection-path")).toHaveCount(0);
   await page.getByTestId("instance-save").click();
   await expect(page.getByTestId("instance-save")).toBeHidden();
@@ -95,6 +112,8 @@ test("live DSN, options, draft tests and invalid edits", async ({ page }) => {
     "type",
     "text",
   );
+  await page.getByTestId("connection-type").click();
+  await page.getByTitle("mysql", { exact: true }).click();
   await page.getByTestId("connection-user").fill("alice");
   await page.getByTestId("connection-password").fill("p@ss");
   await expect(page.getByTestId("instance-dsn")).toHaveValue(
@@ -102,7 +121,7 @@ test("live DSN, options, draft tests and invalid edits", async ({ page }) => {
   );
   await page.getByTestId("connection-test").click();
   await expect(page.getByTestId("connection-test-result")).toContainText(
-    "连接成功",
+    "Connected",
   );
   expect(requests).toBe(1);
   await page.getByTestId("connection-port").fill("3307");
@@ -114,7 +133,7 @@ test("live DSN, options, draft tests and invalid edits", async ({ page }) => {
       "postgres://bob:secret@localhost:5432/app?sslmode=require&custom=yes",
     );
   await expect(page.getByTestId("connection-user")).toHaveValue("bob");
-  await page.getByText("高级连接参数", { exact: true }).click();
+  await page.getByText("Advanced parameters", { exact: true }).click();
   await page.getByRole("radio", { name: "verify-full", exact: true }).click();
   await expect(page.getByTestId("instance-dsn")).toHaveValue(
     /custom=yes&sslmode=verify-full/,
@@ -134,21 +153,25 @@ test("real backend tests unsaved memory then retained saved connection", async (
   await page.getByTestId("instance-add").click();
   const id = "preview_" + Date.now();
   await page.getByTestId("instance-id").fill(id);
-  await page.getByTestId("instance-dsn").fill("sqlite://:memory:");
+  await expect(page.getByTestId("instance-dsn")).toHaveValue(
+    "sqlite://:memory:",
+  );
+  await expect(page.getByTestId("connection-host")).toHaveCount(0);
+  await expect(page.getByTestId("connection-path")).toHaveCount(0);
   await page.getByTestId("connection-test").click();
   await expect(page.getByTestId("connection-test-result")).toContainText(
-    "连接成功",
+    "Connected",
   );
   const after = await (await request.get(base + "/api/instances")).json();
   expect(after.instances.length).toBe(before.instances.length);
   await page.getByTestId("instance-save").click();
   const row = page.getByTestId("instance-row-" + id);
   await expect(row).toBeVisible();
-  await row.getByRole("button", { name: /编.*辑/ }).click();
+  await row.getByRole("button", { name: /Edit/ }).click();
   await expect(page.getByTestId("instance-dsn")).toHaveCount(0);
   await page.getByTestId("connection-test").click();
   await expect(page.getByTestId("connection-test-result")).toContainText(
-    "连接成功",
+    "Connected",
   );
   await request.delete(base + "/api/instances/" + id);
 });
@@ -181,7 +204,7 @@ test("stale draft result is ignored and failure does not block saving", async ({
   await page.getByTestId("instance-add").click();
   await page.getByTestId("connection-test").click();
   await expect.poll(() => started).toBe(true);
-  await page.getByTestId("connection-port").fill("3308");
+  await page.getByTestId("instance-dsn").fill("sqlite://:memory:?cache=shared");
   release();
   await page.waitForResponse((r) => r.url().endsWith("/api/connection/test"));
   await expect(page.getByTestId("connection-test-result")).toHaveCount(0);

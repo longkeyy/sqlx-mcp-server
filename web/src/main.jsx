@@ -27,7 +27,7 @@ async function api(path, method = "GET", body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = r.status === 204 ? {} : await r.json();
-  if (!r.ok) throw Error(data.error || "请求失败");
+  if (!r.ok) throw Error(data.error || "Request failed");
   return data;
 }
 function App() {
@@ -101,14 +101,14 @@ function App() {
       <header>
         <div>
           <Typography.Title level={2}>SQLX</Typography.Title>
-          <p>数据库连接与结构管理</p>
+          <p>Connections and schema</p>
         </div>
         <Space>
           <Button data-testid="nav-instances" onClick={() => nav("instances")}>
-            数据库实例
+            Instances
           </Button>
           <Button data-testid="nav-tokens" onClick={() => nav("tokens")}>
-            访问令牌
+            Access tokens
           </Button>
         </Space>
       </header>
@@ -123,13 +123,13 @@ function App() {
       )}
       {view === "instances" ? (
         <>
-          <h2>数据库实例</h2>
+          <h2>Instances</h2>
           <Button
             type="primary"
             data-testid="instance-add"
             onClick={() => F(newInstance())}
           >
-            添加实例
+            Add instance
           </Button>
           <section>
             {instances.map((i) => (
@@ -148,15 +148,15 @@ function App() {
                   >
                     {status[i.id]
                       ? status[i.id].ok
-                        ? "连接成功"
+                        ? "Connected"
                         : status[i.id].error
-                      : i.status || "未测试"}
+                      : i.status || "Not tested"}
                   </Tag>
                   <Tag
                     data-testid="instance-default-state"
                     data-default={String(def === i.id)}
                   >
-                    {def === i.id ? "默认实例" : "非默认"}
+                    {def === i.id ? "Default" : "Not default"}
                   </Tag>
                   <Button
                     data-testid="instance-test"
@@ -170,7 +170,7 @@ function App() {
                       })
                     }
                   >
-                    测试连接
+                    Test connection
                   </Button>
                   <Button
                     data-testid="instance-default"
@@ -183,13 +183,13 @@ function App() {
                       })
                     }
                   >
-                    设为默认
+                    Set default
                   </Button>
                   <Button
                     data-testid="instance-browse"
                     onClick={() => run(() => listing(i.id))}
                   >
-                    浏览结构
+                    Browse schema
                   </Button>
                   <Button
                     disabled={i.source && i.source !== "managed"}
@@ -197,7 +197,7 @@ function App() {
                       F({ ...i, kind: "instance", edit: true, dsn: "" })
                     }
                   >
-                    编辑
+                    Edit
                   </Button>
                   <Button
                     danger
@@ -205,14 +205,14 @@ function App() {
                     disabled={i.source && i.source !== "managed"}
                     onClick={() => X({ path: "/instances/" + i.id })}
                   >
-                    删除
+                    Delete
                   </Button>
                 </Space>
               </Card>
             ))}
           </section>
           {browse && (
-            <Card title="表与视图">
+            <Card title="Tables and views">
               {objects.map((o, n) => (
                 <Button
                   key={n}
@@ -238,7 +238,7 @@ function App() {
                   }
                 >
                   {o.kind === "table_group"
-                    ? o.prefix + "（疑似分表 " + o.member_count + "）"
+                    ? o.prefix + " (possible shards: " + o.member_count + ")"
                     : o.schema
                       ? `${o.schema}.${o.name}`
                       : o.name}
@@ -250,7 +250,7 @@ function App() {
                     run(() => listing(browse.id, cursor, browse.group))
                   }
                 >
-                  下一页
+                  Next page
                 </Button>
               )}
               {columns && (
@@ -263,8 +263,8 @@ function App() {
         </>
       ) : (
         <>
-          <h2>访问令牌</h2>
-          <p>数据库账号权限是最终读写边界。</p>
+          <h2>Access tokens</h2>
+          <p>Database account permissions govern access.</p>
           <Button
             data-testid="token-add"
             type="primary"
@@ -273,11 +273,11 @@ function App() {
               F({ kind: "token", name: "", allow_execute: false });
             }}
           >
-            创建令牌
+            Create token
           </Button>
           {secret && (
             <Alert
-              message="请立即保存，令牌仅展示一次"
+              message="Copy now. This token is shown only once."
               description={<code data-testid="token-secret">{secret}</code>}
             />
           )}
@@ -288,13 +288,13 @@ function App() {
                 data-testid={"token-row-" + t.name}
                 title={t.name}
               >
-                <Tag>{t.allow_execute ? "允许修改数据" : "只读"}</Tag>
+                <Tag>{t.allow_execute ? "Allow writes" : "Read only"}</Tag>
                 <Button
                   danger
                   data-testid="token-revoke"
                   onClick={() => X({ path: "/tokens/" + t.id })}
                 >
-                  撤销
+                  Revoke
                 </Button>
               </Card>
             ))}
@@ -305,10 +305,10 @@ function App() {
         open={!!form}
         title={
           form?.kind === "token"
-            ? "创建访问令牌"
+            ? "Create access token"
             : form?.edit
-              ? "编辑实例"
-              : "添加实例"
+              ? "Edit instance"
+              : "Add instance"
         }
         onCancel={() => F(null)}
         footer={null}
@@ -336,7 +336,9 @@ function App() {
                     (!edit || form.replace) &&
                     (!connectionDSN || form.parseError)
                   )
-                    throw Error(form.parseError || "请输入有效连接字符串");
+                    throw Error(
+                      form.parseError || "Enter a valid connection string",
+                    );
                   if (connectionDSN) parseDSN(connectionDSN);
                   const name =
                     rest.name.trim() ||
@@ -376,9 +378,7 @@ function App() {
               </label>
             )}
             <label>
-              {form.kind === "instance"
-                ? "实例显示名称（不是目标数据库名）"
-                : "令牌名称"}
+              {form.kind === "instance" ? "Instance name" : "Token name"}
               <Input
                 required={form.kind === "token"}
                 placeholder={
@@ -395,7 +395,7 @@ function App() {
               <>
                 <ConnectionFields form={form} set={F} />
                 <label>
-                  备注
+                  Notes
                   <Input
                     value={form.memo}
                     onChange={(e) => F({ ...form, memo: e.target.value })}
@@ -404,9 +404,9 @@ function App() {
               </>
             ) : (
               <label>
-                允许修改数据{" "}
+                Allow writes{" "}
                 <Switch
-                  aria-label="允许修改数据"
+                  aria-label="Allow writes"
                   data-testid="token-allow-execute"
                   checked={form.allow_execute}
                   onChange={(v) => F({ ...form, allow_execute: v })}
@@ -424,14 +424,14 @@ function App() {
               }
               data-testid={form.kind + "-save"}
             >
-              保存
+              Save
             </Button>
           </form>
         )}
       </Modal>
       <Modal
         open={!!del}
-        title="确认删除或撤销？"
+        title="Delete or revoke this item?"
         onCancel={() => X(null)}
         footer={
           <Button
@@ -447,11 +447,11 @@ function App() {
               })
             }
           >
-            确认
+            Confirm
           </Button>
         }
       >
-        此操作将移除所选项目。
+        This removes the selected item.
       </Modal>
     </main>
   );
