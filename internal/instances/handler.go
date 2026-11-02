@@ -111,6 +111,12 @@ func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch route {
+	case "preview-test":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		m.servePreviewTest(w, r)
 	case "instances":
 		switch r.Method {
 		case http.MethodGet:
@@ -171,6 +177,8 @@ func parseRoute(path string) (route, id string, ok bool) {
 		path = strings.TrimSuffix(path, "/")
 	}
 	switch path {
+	case "/api/connection/test":
+		return "preview-test", "", true
 	case "/api/instances":
 		return "instances", "", true
 	case "/api/settings":

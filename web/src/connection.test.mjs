@@ -58,3 +58,52 @@ test("SQL Server query database and named instance", () => {
     "sqlserver://sa:secret@host:1433/SQLExpress?encrypt=true&database=app",
   );
 });
+import {
+  switchType,
+  withParam,
+  liveConnection,
+  suggestions,
+} from "./connection.mjs";
+test("suggestions preserve customized fields and never fill passwords", () => {
+  let c = { ...blank(), ...suggestions("mysql") };
+  c = switchType(c, "postgres");
+  assert.equal(c.user, "postgres");
+  assert.equal(c.database, "postgres");
+  assert.equal(c.password, "");
+  c = { ...c, user: "custom", database: "business", password: "secret" };
+  assert.deepEqual(
+    { ...switchType(c, "sqlserver"), type: c.type, port: c.port },
+    c,
+  );
+});
+test("known options replace duplicates, unknown parameters preserved", () => {
+  assert.equal(
+    withParam(
+      "x=1&sslmode=allow&sslmode=require&x=2",
+      "sslmode",
+      "verify-full",
+    ),
+    "x=1&x=2&sslmode=verify-full",
+  );
+  assert.equal(withParam("x=1&sslmode=require", "sslmode", ""), "x=1");
+});
+test("live generation reports partial invalid fields instead of stale DSN", () => {
+  const c = { ...blank(), user: "a", password: "@" };
+  assert.match(liveConnection(c).dsn, /a:%40@/);
+  assert.equal(liveConnection({ ...c, port: "" }).dsn, "");
+  assert.ok(liveConnection({ ...c, port: "" }).parseError);
+  assert.throws(() =>
+    buildDSN({ ...c, params: "sslmode=require cache=shared" }),
+  );
+});
+test("type switch removes incompatible known params preserving extras", () => {
+  const c = { ...blank("postgres"), params: "sslmode=require&custom=yes" };
+  assert.equal(switchType(c, "mysql").params, "custom=yes");
+  assert.equal(
+    switchType(c, "postgresql").params,
+    "sslmode=require&custom=yes",
+  );
+  assert.throws(() =>
+    parseDSN("postgres://host/db?sslmode=allow&sslmode=require"),
+  );
+});

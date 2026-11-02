@@ -238,3 +238,35 @@ func formatUnix(seconds int64) string {
 	}
 	return time.Unix(seconds, 0).UTC().Format(time.RFC3339)
 }
+
+// servePreviewTest tests an unsaved connection without creating an instance or
+// recording status. The same timeout and redaction rules apply as saved probes.
+func (m *Manager) servePreviewTest(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		DSN string `json:"dsn"`
+	}
+	if err := decodeBody(w, r, &input); err != nil {
+		m.writeError(w, r, err)
+		return
+	}
+	value, err := validateDSN(input.DSN)
+	if err != nil {
+		m.writeError(w, r, err)
+		return
+	}
+	timeout := m.testTimeout
+	if timeout <= 0 {
+		timeout = defaultTestTimeout
+	}
+	start := time.Now()
+	err = runProbe(r.Context(), value, timeout)
+	response := struct {
+		OK        bool   `json:"ok"`
+		LatencyMS int64  `json:"latency_ms"`
+		Error     string `json:"error,omitempty"`
+	}{OK: err == nil, LatencyMS: time.Since(start).Milliseconds()}
+	if err != nil {
+		response.Error = sanitizeMessage(err.Error(), value)
+	}
+	writeJSON(w, http.StatusOK, response)
+}

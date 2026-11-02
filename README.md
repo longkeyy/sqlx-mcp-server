@@ -30,7 +30,7 @@ make build
 
 Open **http://127.0.0.1:8088/** to add database instances. Select a database type
 to fill host, default port, credentials, and database name, or paste a complete
-DSN to populate the form. SQLite uses a server file path or an in-memory database
+DSN to populate the form. The plaintext DSN updates automatically as fields change.\nTest a connection before saving, and select common advanced parameters such as\nPostgreSQL `sslmode` from single-choice options. Custom parameters use\n`key=value&key2=value2`; encode reserved characters within values. SQLite uses a server file path or an in-memory database
 instead of network fields. Leave the display name empty to generate one; this
 does not generate or create a database name. Editing preserves the existing
 connection unless you explicitly choose to replace it. No database needs to be

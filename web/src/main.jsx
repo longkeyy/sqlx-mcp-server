@@ -5,7 +5,7 @@ import {
   parseDSN,
   suggestedName,
 } from "./connection.mjs";
-import React, { useState as S, useEffect } from "react";
+import React, { useState as S, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Button,
@@ -31,6 +31,8 @@ async function api(path, method = "GET", body) {
   return data;
 }
 function App() {
+  const savingRef = useRef(false);
+  const [saving, savingState] = S(false);
   const [view, V] = S(location.pathname === "/tokens" ? "tokens" : "instances"),
     [instances, I] = S([]),
     [tokens, T] = S([]),
@@ -317,6 +319,9 @@ function App() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (savingRef.current) return;
+              savingRef.current = true;
+              savingState(true);
               run(async () => {
                 if (form.kind === "token") {
                   const r = await api("/tokens", "POST", {
@@ -326,10 +331,12 @@ function App() {
                   Q(r.token);
                 } else {
                   const { kind, edit, dsn, ...rest } = form;
-                  const connectionDSN =
-                    !edit || form.replace
-                      ? dsn || buildDSN(form.connection)
-                      : undefined;
+                  const connectionDSN = !edit || form.replace ? dsn : undefined;
+                  if (
+                    (!edit || form.replace) &&
+                    (!connectionDSN || form.parseError)
+                  )
+                    throw Error(form.parseError || "请输入有效连接字符串");
                   if (connectionDSN) parseDSN(connectionDSN);
                   const name =
                     rest.name.trim() ||
@@ -350,6 +357,9 @@ function App() {
                 }
                 F(null);
                 await load();
+              }).finally(() => {
+                savingRef.current = false;
+                savingState(false);
               });
             }}
           >
@@ -366,10 +376,16 @@ function App() {
               </label>
             )}
             <label>
-              名称
+              {form.kind === "instance"
+                ? "实例显示名称（不是目标数据库名）"
+                : "令牌名称"}
               <Input
                 required={form.kind === "token"}
-                placeholder={form.kind === "instance" ? "留空自动生成名称" : ""}
+                placeholder={
+                  form.kind === "instance" && form.connection
+                    ? suggestedName(form.connection, form.suffix || "db")
+                    : ""
+                }
                 data-testid={form.kind + "-name"}
                 value={form.name}
                 onChange={(e) => F({ ...form, name: e.target.value })}
@@ -400,6 +416,12 @@ function App() {
             <Button
               type="primary"
               htmlType="submit"
+              loading={saving}
+              disabled={
+                form.kind === "instance" &&
+                (!form.edit || form.replace) &&
+                (!form.dsn || !!form.parseError)
+              }
               data-testid={form.kind + "-save"}
             >
               保存
