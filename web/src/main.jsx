@@ -1,3 +1,10 @@
+import ConnectionFields from "./ConnectionFields.jsx";
+import {
+  newInstance,
+  buildDSN,
+  parseDSN,
+  suggestedName,
+} from "./connection.mjs";
 import React, { useState as S, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -58,7 +65,11 @@ function App() {
   useEffect(() => {
     const back = () => {
       V(location.pathname === "/tokens" ? "tokens" : "instances");
-      B(null); CL(null); Q(""); F(null); X(null);
+      B(null);
+      CL(null);
+      Q("");
+      F(null);
+      X(null);
     };
     window.addEventListener("popstate", back);
     run(load);
@@ -114,9 +125,7 @@ function App() {
           <Button
             type="primary"
             data-testid="instance-add"
-            onClick={() =>
-              F({ kind: "instance", id: "", name: "", dsn: "", memo: "" })
-            }
+            onClick={() => F(newInstance())}
           >
             添加实例
           </Button>
@@ -216,7 +225,9 @@ function App() {
                             browse.id +
                             "/objects/describe?" +
                             new URLSearchParams({
-                              object_name: o.schema ? `${o.schema}.${o.name}` : o.name,
+                              object_name: o.schema
+                                ? `${o.schema}.${o.name}`
+                                : o.name,
                               object_type: o.type || "table",
                             }),
                         ),
@@ -226,7 +237,9 @@ function App() {
                 >
                   {o.kind === "table_group"
                     ? o.prefix + "（疑似分表 " + o.member_count + "）"
-                    : (o.schema ? `${o.schema}.${o.name}` : o.name)}
+                    : o.schema
+                      ? `${o.schema}.${o.name}`
+                      : o.name}
                 </Button>
               ))}
               {cursor && (
@@ -299,6 +312,7 @@ function App() {
         footer={null}
         destroyOnHidden
       >
+        {form && error && <Alert type="error" showIcon message={error} />}
         {form && (
           <form
             onSubmit={(e) => {
@@ -312,9 +326,22 @@ function App() {
                   Q(r.token);
                 } else {
                   const { kind, edit, dsn, ...rest } = form;
-                  const body = { name: rest.name, memo: rest.memo };
+                  const connectionDSN =
+                    !edit || form.replace
+                      ? dsn || buildDSN(form.connection)
+                      : undefined;
+                  if (connectionDSN) parseDSN(connectionDSN);
+                  const name =
+                    rest.name.trim() ||
+                    (connectionDSN
+                      ? suggestedName(
+                          parseDSN(connectionDSN),
+                          form.suffix || "db",
+                        )
+                      : rest.id);
+                  const body = { name, memo: rest.memo };
                   if (!edit) body.id = rest.id;
-                  if (dsn) body.dsn = dsn;
+                  if (connectionDSN) body.dsn = connectionDSN;
                   await api(
                     "/instances" + (edit ? "/" + rest.id : ""),
                     edit ? "PATCH" : "POST",
@@ -341,7 +368,8 @@ function App() {
             <label>
               名称
               <Input
-                required
+                required={form.kind === "token"}
+                placeholder={form.kind === "instance" ? "留空自动生成名称" : ""}
                 data-testid={form.kind + "-name"}
                 value={form.name}
                 onChange={(e) => F({ ...form, name: e.target.value })}
@@ -349,16 +377,7 @@ function App() {
             </label>
             {form.kind === "instance" ? (
               <>
-                <label>
-                  连接字符串
-                  <Input.Password
-                    required={!form.edit}
-                    data-testid="instance-dsn"
-                    placeholder={form.edit ? "留空保留现有连接" : ""}
-                    value={form.dsn}
-                    onChange={(e) => F({ ...form, dsn: e.target.value })}
-                  />
-                </label>
+                <ConnectionFields form={form} set={F} />
                 <label>
                   备注
                   <Input
@@ -371,7 +390,8 @@ function App() {
               <label>
                 允许修改数据{" "}
                 <Switch
-                  aria-label="允许修改数据" data-testid="token-allow-execute"
+                  aria-label="允许修改数据"
+                  data-testid="token-allow-execute"
                   checked={form.allow_execute}
                   onChange={(v) => F({ ...form, allow_execute: v })}
                 />

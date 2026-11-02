@@ -37,3 +37,21 @@ pre {
     padding-bottom: 16px;
   }
 }
+.connection-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 0 16px;
+}
+.connection-grid label {
+  margin: 8px 0;
+}
+.ant-modal-body {
+  max-height: 75vh;
+  overflow-y: auto;
+  padding-right: 8px;
+}
+@media (max-width: 600px) {
+  .connection-grid {
+    grid-template-columns: 1fr;
+  }
+}

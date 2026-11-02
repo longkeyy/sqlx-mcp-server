@@ -28,7 +28,12 @@ make build
 ./dist/sql-mcp serve --listen 127.0.0.1:8088 --data-dir ./data
 ```
 
-Open **http://127.0.0.1:8088/** to add database instances. No database needs to be
+Open **http://127.0.0.1:8088/** to add database instances. Select a database type
+to fill host, default port, credentials, and database name, or paste a complete
+DSN to populate the form. SQLite uses a server file path or an in-memory database
+instead of network fields. Leave the display name empty to generate one; this
+does not generate or create a database name. Editing preserves the existing
+connection unless you explicitly choose to replace it. No database needs to be
 configured before starting. UI assets are embedded in the binary: Node, a static
 asset directory, and internet access are not needed at runtime.
 

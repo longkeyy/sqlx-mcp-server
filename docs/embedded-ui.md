@@ -5,3 +5,11 @@ Build with `cd web && npm ci && npm run build`, then build the Go binary. Assets
 The interface manages instances, connection tests, defaults, metadata browsing, token creation and revocation. DSNs are write-only and an empty edit preserves the stored connection. Tokens appear only after creation and are not persisted by the frontend. SQL execution and row previews are intentionally absent. Metadata naming groups can be expanded and pages followed.
 
 Module browser acceptance uses mocked API responses with actual embedded assets. Full application acceptance must mount the real instance, metadata and token APIs. Backend administrative origin protections remain required.
+
+## Connection form
+
+Choose a database type to use its default port, then enter host, credentials and database. SQLite offers a server file path or ephemeral memory database. Pasting a URL-style DSN populates the fields; extra query parameters are retained. Editing fields clears the pasted override; the Generate DSN button makes the resulting URL visible. Credentials and database path components are percent-encoded. Blank instance names receive type/user/port/random suffix, or SQLite filename/suffix. A stable random ID is populated and can be edited only before creation.
+
+Existing connections are never fetched with credentials. Editing keeps the entire connection unchanged unless Replace Connection is enabled. Replacement supplies a complete new connection; a blank password is an empty new password, not reuse of the old password.
+
+Helper tests: `node --test web/src/connection.test.mjs`. Dedicated browser contract: `web/tests/connection.spec.mjs` (Playwright, BASE_URL pointing at the embedded UI).

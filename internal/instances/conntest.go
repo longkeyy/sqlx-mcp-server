@@ -106,11 +106,10 @@ func probeConn(ctx context.Context, rawDSN string) error {
 
 	query := "SELECT 1"
 	if cfg.Driver == dsn.DriverSQLite {
-		path := cfg.ConnStr
-		if idx := strings.IndexByte(path, '?'); idx >= 0 {
-			path = path[:idx]
-		}
-		if !isMemorySQLite(path) {
+		path := cfg.Database
+		_, query, _ := strings.Cut(cfg.ConnStr, "?")
+		options, _ := url.ParseQuery(query)
+		if !isMemorySQLite(path) && options.Get("mode") != "memory" {
 			if _, err := os.Stat(path); err != nil {
 				if errors.Is(err, fs.ErrNotExist) {
 					// Never let a connection test create a database file.
