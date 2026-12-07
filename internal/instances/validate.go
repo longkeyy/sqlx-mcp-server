@@ -104,10 +104,7 @@ func validateDSN(raw string) (string, error) {
 	}
 	switch cfg.Driver {
 	case dsn.DriverSQLite:
-		path := cfg.ConnStr
-		if idx := strings.IndexByte(path, '?'); idx >= 0 {
-			path = path[:idx]
-		}
+		path := cfg.Database
 		if strings.TrimSpace(path) == "" {
 			return "", invalidf("sqlite DSN must include a database file path")
 		}

@@ -44,6 +44,8 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 	mux.Handle("/api/tokens", auth.Handler())
 	mux.Handle("/api/tokens/", auth.Handler())
 	admin := manager.Handler()
+	mux.Handle("/api/connection/test", admin)
+	mux.Handle("/api/connection/test/", admin)
 	mux.Handle("/api/settings", admin)
 	mux.Handle("/api/settings/", admin)
 	mux.Handle("/api/instances", admin)

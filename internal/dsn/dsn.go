@@ -67,6 +67,10 @@ func Parse(dsn string) (*Config, error) {
 		return nil, fmt.Errorf("unsupported DSN scheme, supported: mysql://, mariadb://, percona://, tidb://, doris://, oceanbase://, starrocks://, postgres://, postgresql://, cockroach://, greenplum://, opengauss://, mogdb://, sqlite://, sqlserver://, clickhouse://")
 	}
 
+	if driver == DriverSQLite {
+		return parseSQLite(dsn)
+	}
+
 	// Parse as URL
 	u, err := url.Parse(dsnWithoutScheme)
 	if err != nil {
@@ -103,16 +107,6 @@ func Parse(dsn string) (*Config, error) {
 	case DriverCockroach, DriverGreenplum, DriverOpenGauss, DriverMogDB:
 		config.SQLDriver = string(DriverPostgres)
 		config.ConnStr = replaceDSNScheme(dsnWithoutScheme, string(DriverPostgres))
-	case DriverSQLite:
-		// sqlite:///path/to/db -> /path/to/db
-		// sqlite://./relative -> ./relative
-		config.ConnStr = u.Path
-		if config.ConnStr == "" {
-			config.ConnStr = u.Host
-		}
-		if u.RawQuery != "" {
-			config.ConnStr += "?" + u.RawQuery
-		}
 	case DriverMSSQL:
 		config.ConnStr = dsnWithoutScheme
 	case DriverClickHouse:

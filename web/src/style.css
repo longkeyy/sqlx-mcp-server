@@ -37,3 +37,48 @@ pre {
     padding-bottom: 16px;
   }
 }
+.connection-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 0 16px;
+}
+.connection-grid label {
+  margin: 8px 0;
+}
+.ant-modal-body {
+  max-height: 75vh;
+  overflow-y: auto;
+  padding-right: 8px;
+}
+@media (max-width: 600px) {
+  .connection-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.database-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(95px, 1fr));
+  gap: 8px;
+  max-width: 360px;
+}
+.database-picker {
+  max-width: calc(100vw - 48px);
+}
+@media (max-width: 600px) {
+  .database-picker {
+    grid-template-columns: repeat(2, minmax(95px, 1fr));
+  }
+}
+.database-picker-groups {
+  max-height: 50vh;
+  overflow-y: auto;
+  padding: 0 4px;
+}
+.database-picker-groups p {
+  margin: 8px 0;
+}
+@media (max-width: 600px) {
+  .database-picker-groups {
+    max-height: 40vh;
+  }
+}
