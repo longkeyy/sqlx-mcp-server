@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/longkeyy/sqlx-mcp-server/internal/dsn"
 )
 
 const (
@@ -26,10 +28,7 @@ const (
 	envDatabaseMaxIdleConns = "DB_MAX_IDLE_CONNS"
 )
 
-var databaseURLEnvPattern = regexp.MustCompile(`^DB_(.+)_URL$`)
-
-// AppConfig holds the application configuration resolved from the command
-// line and environment.
+// AppConfig holds the application configuration
 type AppConfig struct {
 	Instance  string
 	DSN       string
@@ -49,6 +48,7 @@ type AppConfig struct {
 	Notices         []string
 	Databases       []DatabaseConfig
 	DefaultDatabase string
+	Warnings        []string
 }
 
 type DatabaseConfig struct {
@@ -66,97 +66,97 @@ func Parse() (*AppConfig, error) {
 	return ParseArgs(os.Args[1:], EnvMapFromOS())
 }
 
-// EnvMapFromOS returns the process environment as a map.
-func EnvMapFromOS() map[string]string {
-	return envMapFromOS()
+func EnvMapFromOS() map[string]string { return envMapFromOS() }
+
+// globalDatabaseSettings hold the settings that describe the default database
+// when DB_URL is not set. nameKey records which flag or variable supplied the
+// name so a warning can point at the key the operator actually set.
+type globalDatabaseSettings struct {
+	dsn        string
+	name       string
+	nameKey    string
+	memo       string
+	rawDefault string // already-resolved DEFAULT_DB / DEFAULT_DATABASE value
 }
 
-func parseDatabaseConfigs(defaultDSN, defaultName, defaultMemo string, env map[string]string, allowEmpty bool) ([]DatabaseConfig, string, error) {
+// parseDatabaseConfigs builds the database list from the default DSN plus every
+// DB_{ID}_URL / DATABASE_{ID}_URL key. resolver collects any warnings.
+func parseDatabaseConfigs(resolver *configResolver, global globalDatabaseSettings, allowEmpty bool) ([]DatabaseConfig, string, error) {
 	databasesByID := map[string]DatabaseConfig{}
-	// sourceByID names where each database came from so configuration errors
-	// can point at the offending variables without echoing DSN credentials.
-	sourceByID := map[string]string{}
+	// Which named databases set a display setting of their own; the global
+	// name and memo only fill the gap.
+	perIDName := map[string]bool{}
+	perIDMemo := map[string]bool{}
 	var ids []string
-	globalPool, err := parsePoolConfig(env, "")
+	globalPool, err := resolver.parsePoolConfig("", "")
 	if err != nil {
 		return nil, "", err
 	}
 
-	if defaultDSN != "" {
-		name := defaultName
+	if global.dsn != "" {
+		name := global.name
 		if name == "" {
 			name = "sql-mcp-default"
 		}
-		pool, err := parsePoolConfig(env, defaultDatabaseID)
+		pool, err := resolver.parsePoolConfig(defaultDatabaseID, "DEFAULT")
 		if err != nil {
 			return nil, "", err
 		}
-		if !pool.hasMaxOpen {
-			pool.maxOpen = globalPool.maxOpen
-		}
-		if !pool.hasMaxIdle {
-			pool.maxIdle = globalPool.maxIdle
+		pool = pool.inheriting(globalPool)
+		if err := validatePool(defaultDatabaseID, pool); err != nil {
+			return nil, "", err
 		}
 		databasesByID[defaultDatabaseID] = DatabaseConfig{
 			ID:           defaultDatabaseID,
 			Name:         name,
-			Memo:         defaultMemo,
-			DSN:          defaultDSN,
+			Memo:         global.memo,
+			DSN:          global.dsn,
 			MaxOpenConns: pool.maxOpen,
 			MaxIdleConns: pool.maxIdle,
 		}
-		sourceByID[defaultDatabaseID] = "--dsn/" + envDatabaseURL
 		ids = append(ids, defaultDatabaseID)
 	}
 
-	var envKeys []string
-	for key := range env {
-		envKeys = append(envKeys, key)
+	namedURLs, ignoredURLs, err := discoverDatabaseURLs(resolver)
+	if err != nil {
+		return nil, "", err
 	}
-	sort.Strings(envKeys)
+	resolver.warnUnusedDatabaseSettings(namedURLs, ignoredURLs, global.dsn != "")
+	namedIDs := make([]string, 0, len(namedURLs))
+	for id := range namedURLs {
+		namedIDs = append(namedIDs, id)
+	}
+	sort.Strings(namedIDs)
 
-	for _, key := range envKeys {
-		match := databaseURLEnvPattern.FindStringSubmatch(key)
-		if match == nil {
-			continue
-		}
-		rawID := match[1]
-		id, err := normalizeDatabaseID(rawID)
-		if err != nil {
-			return nil, "", fmt.Errorf("invalid database env %s: %w", key, err)
-		}
-		if id == defaultDatabaseID {
-			return nil, "", fmt.Errorf("%s is reserved; use DB_URL for the default database", key)
-		}
-		dsn := strings.TrimSpace(env[key])
-		if dsn == "" {
-			continue
-		}
-		name := strings.TrimSpace(env[fmt.Sprintf("DB_%s_NAME", rawID)])
-		if name == "" {
-			name = "sql-mcp-" + id
-		}
-		memo := strings.TrimSpace(env[fmt.Sprintf("DB_%s_MEMO", rawID)])
-		pool, err := parsePoolConfig(env, rawID)
+	for _, id := range namedIDs {
+		source := namedURLs[id]
+		name, err := resolver.resolveDisplaySetting(source.id, source.rawID, settingName)
 		if err != nil {
 			return nil, "", err
 		}
-		if !pool.hasMaxOpen {
-			pool.maxOpen = globalPool.maxOpen
+		perIDName[id] = name != ""
+		if name == "" {
+			name = "sql-mcp-" + id
 		}
-		if !pool.hasMaxIdle {
-			pool.maxIdle = globalPool.maxIdle
+		memo, err := resolver.resolveDisplaySetting(source.id, source.rawID, settingMemo)
+		if err != nil {
+			return nil, "", err
 		}
-		if _, exists := databasesByID[id]; exists {
-			return nil, "", fmt.Errorf("database id %q is configured more than once (%s and %s)", id, sourceByID[id], key)
+		perIDMemo[id] = memo != ""
+		pool, err := resolver.parsePoolConfig(source.id, source.rawID)
+		if err != nil {
+			return nil, "", err
+		}
+		pool = pool.inheriting(globalPool)
+		if err := validatePool(id, pool); err != nil {
+			return nil, "", err
 		}
 		ids = append(ids, id)
-		sourceByID[id] = key
 		databasesByID[id] = DatabaseConfig{
 			ID:           id,
 			Name:         name,
 			Memo:         memo,
-			DSN:          dsn,
+			DSN:          source.dsn,
 			MaxOpenConns: pool.maxOpen,
 			MaxIdleConns: pool.maxIdle,
 		}
@@ -165,8 +165,8 @@ func parseDatabaseConfigs(defaultDSN, defaultName, defaultMemo string, env map[s
 	sort.Strings(ids)
 	if len(ids) == 0 {
 		if allowEmpty {
-			if rawDefault := strings.TrimSpace(env[envDefaultDatabase]); rawDefault != "" {
-				return nil, "", fmt.Errorf("DEFAULT_DB %q does not match any configured database", rawDefault)
+			if global.rawDefault != "" {
+				return nil, "", fmt.Errorf("%s %q does not match any configured database", resolver.activeKey(envDefaultDatabase, legacyEnvDefaultDatabase), global.rawDefault)
 			}
 			return nil, "", nil
 		}
@@ -186,20 +186,29 @@ func parseDatabaseConfigs(defaultDSN, defaultName, defaultMemo string, env map[s
 			"  clickhouse://user:pass@host:9000/dbname")
 	}
 
+	explicitDefault := global.rawDefault != ""
 	defaultID := ""
-	if rawDefault := strings.TrimSpace(env[envDefaultDatabase]); rawDefault != "" {
-		normalized, err := normalizeDatabaseID(rawDefault)
+	if explicitDefault {
+		defaultKey := resolver.activeKey(envDefaultDatabase, legacyEnvDefaultDatabase)
+		normalized, err := normalizeDatabaseID(global.rawDefault)
 		if err != nil {
-			return nil, "", fmt.Errorf("invalid DEFAULT_DB: %w", err)
+			return nil, "", fmt.Errorf("invalid %s: %w", defaultKey, err)
 		}
 		if _, exists := databasesByID[normalized]; !exists {
-			return nil, "", fmt.Errorf("DEFAULT_DB %q does not match any configured database", rawDefault)
+			return nil, "", fmt.Errorf("%s %q does not match any configured database", defaultKey, global.rawDefault)
 		}
 		defaultID = normalized
 	} else if _, exists := databasesByID[defaultDatabaseID]; exists {
 		defaultID = defaultDatabaseID
 	} else {
+		if len(ids) > 1 {
+			resolver.warn("%s is not set; using %q as the default database", envDefaultDatabase, ids[0])
+		}
 		defaultID = ids[0]
+	}
+
+	if global.dsn == "" {
+		applyGlobalDisplay(resolver, databasesByID, perIDName, perIDMemo, explicitDefault, len(ids), defaultID, namedURLs[defaultID].rawID, global)
 	}
 
 	databases := make([]DatabaseConfig, 0, len(ids))
@@ -209,46 +218,33 @@ func parseDatabaseConfigs(defaultDSN, defaultName, defaultMemo string, env map[s
 	return databases, defaultID, nil
 }
 
-type poolConfig struct {
-	maxOpen    int
-	maxIdle    int
-	hasMaxOpen bool
-	hasMaxIdle bool
-}
+// applyGlobalDisplay fills the display name and memo of a named default
+// database from the global settings, which describe the default database
+// whenever DB_URL is not set. A per-ID {ID}_NAME or {ID}_MEMO always wins.
+// When the default was picked implicitly among several databases, nothing
+// suggests the global values describe it, so they warn instead of applying.
+func applyGlobalDisplay(resolver *configResolver, databasesByID map[string]DatabaseConfig, perIDName, perIDMemo map[string]bool, explicitDefault bool, databaseCount int, defaultID, defaultRawID string, global globalDatabaseSettings) {
+	applies := explicitDefault || databaseCount == 1
+	database := databasesByID[defaultID]
 
-func parsePoolConfig(env map[string]string, rawID string) (poolConfig, error) {
-	pool := poolConfig{
-		maxOpen: defaultMaxOpenConns,
-		maxIdle: defaultMaxIdleConns,
-	}
-
-	openKey := envDatabaseMaxOpenConns
-	idleKey := envDatabaseMaxIdleConns
-	if rawID != "" {
-		openKey = fmt.Sprintf("DB_%s_MAX_OPEN_CONNS", rawID)
-		idleKey = fmt.Sprintf("DB_%s_MAX_IDLE_CONNS", rawID)
-	}
-
-	if value, ok := env[openKey]; ok && strings.TrimSpace(value) != "" {
-		parsed, err := parsePositiveIntEnv(openKey, value)
-		if err != nil {
-			return pool, err
+	if global.nameKey != "" && !perIDName[defaultID] {
+		if applies {
+			database.Name = global.name
+		} else {
+			resolver.warn("%s is not applied to database %q because %s is not set; set %s or DB_%s_NAME",
+				global.nameKey, defaultID, envDefaultDatabase, envDefaultDatabase, defaultRawID)
 		}
-		pool.maxOpen = parsed
-		pool.hasMaxOpen = true
 	}
-	if value, ok := env[idleKey]; ok && strings.TrimSpace(value) != "" {
-		parsed, err := parsePositiveIntEnv(idleKey, value)
-		if err != nil {
-			return pool, err
+	if global.memo != "" && !perIDMemo[defaultID] {
+		if applies {
+			database.Memo = global.memo
+		} else {
+			resolver.warn("%s is not applied to database %q because %s is not set; set %s or DB_%s_MEMO",
+				envDatabaseMemo, defaultID, envDefaultDatabase, envDefaultDatabase, defaultRawID)
 		}
-		pool.maxIdle = parsed
-		pool.hasMaxIdle = true
 	}
-	if pool.maxIdle > pool.maxOpen {
-		return pool, fmt.Errorf("%s must be less than or equal to %s", idleKey, openKey)
-	}
-	return pool, nil
+
+	databasesByID[defaultID] = database
 }
 
 func parsePositiveIntEnv(key, value string) (int, error) {
@@ -290,27 +286,11 @@ func envMapFromOS() map[string]string {
 	return env
 }
 
-// MaskDSN hides credentials in a DSN so it can be logged or reported.
+// MaskDSN masks sensitive information in a DSN for logging.
 //
-// The userinfo password of a URL-style DSN and password-like query parameters
-// are replaced by "***". The last "@" ends the userinfo so passwords that
-// contain "@" are never partially revealed; when in doubt the function masks
-// more rather than less. DSNs without credentials (e.g. sqlite) are unchanged.
-func MaskDSN(dsn string) string {
-	if dsn == "" {
-		return ""
-	}
-
-	masked := dsn
-	if scheme, rest, ok := strings.Cut(dsn, "://"); ok {
-		if at := strings.LastIndex(rest, "@"); at >= 0 {
-			user, _, hasPassword := strings.Cut(rest[:at], ":")
-			if hasPassword {
-				masked = scheme + "://" + user + ":***@" + rest[at+1:]
-			}
-		}
-	}
-	return secretQueryParamPattern.ReplaceAllString(masked, "${1}***")
+// Deprecated: use dsn.Mask, which also masks credential query parameters.
+func MaskDSN(raw string) string {
+	return dsn.Mask(raw)
 }
 
 // RedactDSN removes a DSN and the credentials it contains from text, such as

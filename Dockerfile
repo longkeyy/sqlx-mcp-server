@@ -41,9 +41,9 @@ RUN mkdir -p /app/data
 
 EXPOSE 8088
 
-ENV DB_URL=sqlite://:memory:
+# No DSN or memo is baked into the image. HTTP mode can start empty so
+# operators can configure managed databases through the embedded UI.
 ENV DB_NAME=sql-mcp
-ENV DB_MEMO="Local scratch database for first-run testing"
 ENV LISTEN=:8088
 
 ENTRYPOINT ["/app/sql-mcp"]

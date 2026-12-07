@@ -114,16 +114,40 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 		}
 	}
 
-	databases, defaultDatabase, err := parseDatabaseConfigs(
-		appConfig.DSN,
-		appConfig.Name,
-		strings.TrimSpace(env[envDatabaseMemo]),
-		env,
-		servesWithoutDatabases(appConfig),
-	)
+	resolver := newConfigResolver(env)
+	if strings.TrimSpace(values.dsn) == "" {
+		appConfig.DSN, err = resolver.resolve(envDatabaseURL, legacyEnvDatabaseURL, trimSpace)
+		if err != nil {
+			return nil, err
+		}
+	}
+	nameKey := ""
+	if strings.TrimSpace(values.name) != "" {
+		nameKey = "--name"
+	} else {
+		appConfig.Name = resolver.preferLegacy(envDatabaseName, legacyEnvInstanceName)
+		switch {
+		case resolver.trim(legacyEnvInstanceName) != "":
+			nameKey = legacyEnvInstanceName
+		case resolver.trim(envDatabaseName) != "":
+			nameKey = envDatabaseName
+		}
+	}
+	defaultID, err := resolver.resolve(envDefaultDatabase, legacyEnvDefaultDatabase, normalizeDefaultDatabase)
 	if err != nil {
 		return nil, err
 	}
+	databases, defaultDatabase, err := parseDatabaseConfigs(resolver, globalDatabaseSettings{
+		dsn:        appConfig.DSN,
+		name:       appConfig.Name,
+		nameKey:    nameKey,
+		memo:       resolver.sanitizeMemoSetting(envDatabaseMemo, resolver.trim(envDatabaseMemo)),
+		rawDefault: defaultID,
+	}, servesWithoutDatabases(appConfig))
+	if err != nil {
+		return nil, err
+	}
+	appConfig.Warnings = resolver.warningsText()
 	appConfig.Databases = databases
 	appConfig.DefaultDatabase = defaultDatabase
 	if appConfig.DSN == "" && defaultDatabase != "" {

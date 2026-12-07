@@ -291,3 +291,32 @@ func TestUsageMentionsCommandsAndRoutes(t *testing.T) {
 		}
 	}
 }
+
+// Compatibility aliases must flow through the command-mode parser rather than
+// restoring the old parser, which did not support managed instances.
+func TestCommandModesWithLegacyConfiguration(t *testing.T) {
+	cfg, err := ParseArgs([]string{"stdio"}, map[string]string{
+		"DATABASE_URL":  "sqlite://:memory:",
+		"INSTANCE_NAME": "legacy",
+		"LISTEN":        ":8088",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mode != ModeStdio || cfg.Listen != "" || cfg.Name != "legacy" || len(cfg.Databases) != 1 || len(cfg.Warnings) == 0 {
+		t.Fatalf("legacy aliases lost command semantics: %+v", cfg)
+	}
+
+	cfg, err = ParseArgs([]string{"serve"}, map[string]string{"DB_WEB_URL": "https://example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mode != ModeServe || len(cfg.Databases) != 0 || len(cfg.Warnings) == 0 {
+		t.Fatalf("ignored web URL should allow managed startup with a warning: %+v", cfg)
+	}
+
+	_, err = ParseArgs([]string{"serve"}, map[string]string{"DEFAULT_DATABASE": "missing"})
+	if err == nil {
+		t.Fatal("legacy default must not silently disappear in an empty managed configuration")
+	}
+}

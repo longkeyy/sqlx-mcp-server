@@ -77,6 +77,10 @@ func run(ctx context.Context, args []string, env map[string]string, stdin io.Rea
 		return exitUsage
 	}
 
+	for _, warning := range cfg.Warnings {
+		logger.Printf("config warning: %s", warning)
+	}
+
 	for _, notice := range cfg.Notices {
 		logger.Printf("Notice: %s", notice)
 	}
