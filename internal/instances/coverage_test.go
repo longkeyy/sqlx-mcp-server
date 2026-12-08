@@ -9,35 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/longkeyy/sqlx-mcp-server/internal/dsn"
 )
-
-func TestDialectNames(t *testing.T) {
-	cases := map[dsn.Driver]string{
-		dsn.DriverMySQL:      "MySQL",
-		dsn.DriverMariaDB:    "MariaDB",
-		dsn.DriverPercona:    "Percona Server for MySQL",
-		dsn.DriverTiDB:       "TiDB",
-		dsn.DriverDoris:      "Apache Doris",
-		dsn.DriverOceanBase:  "OceanBase",
-		dsn.DriverStarRocks:  "StarRocks",
-		dsn.DriverPostgres:   "PostgreSQL",
-		dsn.DriverCockroach:  "CockroachDB",
-		dsn.DriverGreenplum:  "Greenplum",
-		dsn.DriverOpenGauss:  "openGauss",
-		dsn.DriverMogDB:      "MogDB",
-		dsn.DriverSQLite:     "SQLite",
-		dsn.DriverMSSQL:      "SQL Server",
-		dsn.DriverClickHouse: "ClickHouse",
-		dsn.Driver("other"):  "SQL",
-	}
-	for driver, want := range cases {
-		if got := dialectName(driver); got != want {
-			t.Errorf("dialectName(%q) = %q, want %q", driver, got, want)
-		}
-	}
-}
 
 func TestParseRoute(t *testing.T) {
 	cases := []struct {

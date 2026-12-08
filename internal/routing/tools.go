@@ -175,7 +175,7 @@ func (r *Router) listInstancesHandler(ctx context.Context, _ mcp.CallToolRequest
 	for _, cfg := range configs {
 		descriptor := instanceDescriptor{ID: cfg.ID, Name: cfg.Name, Memo: cfg.Memo, Status: "available"}
 		if parsed, parseErr := dsn.Parse(cfg.DSN); parseErr == nil {
-			descriptor.Dialect = describeDialect(parsed.Driver)
+			descriptor.Dialect = parsed.Driver.DisplayName()
 		}
 		instances = append(instances, descriptor)
 	}
@@ -238,43 +238,4 @@ func withoutInstance(arguments map[string]any) map[string]any {
 		trimmed[key] = value
 	}
 	return trimmed
-}
-
-// describeDialect maps the router-level driver names to the dialect labels
-// used by the baseline tools.
-func describeDialect(driver dsn.Driver) string {
-	switch driver {
-	case dsn.DriverSQLite:
-		return "SQLite"
-	case dsn.DriverMySQL:
-		return "MySQL"
-	case dsn.DriverMariaDB:
-		return "MariaDB"
-	case dsn.DriverPercona:
-		return "Percona Server for MySQL"
-	case dsn.DriverTiDB:
-		return "TiDB"
-	case dsn.DriverDoris:
-		return "Apache Doris"
-	case dsn.DriverOceanBase:
-		return "OceanBase"
-	case dsn.DriverStarRocks:
-		return "StarRocks"
-	case dsn.DriverPostgres:
-		return "PostgreSQL"
-	case dsn.DriverCockroach:
-		return "CockroachDB"
-	case dsn.DriverGreenplum:
-		return "Greenplum"
-	case dsn.DriverOpenGauss:
-		return "openGauss"
-	case dsn.DriverMogDB:
-		return "MogDB"
-	case dsn.DriverMSSQL:
-		return "SQL Server"
-	case dsn.DriverClickHouse:
-		return "ClickHouse"
-	default:
-		return strings.ToUpper(string(driver))
-	}
 }

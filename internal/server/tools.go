@@ -148,7 +148,7 @@ func (a *AppServer) queryToolHandler(ctx context.Context, request mcp.CallToolRe
 	}
 
 	results.MaxRows = maxRows
-	results.Dialect = a.getSQLDialectName()
+	results.Dialect = a.driver.DisplayName()
 	return newJSONToolResult(results)
 }
 
@@ -235,7 +235,7 @@ func (a *AppServer) listObjectsToolHandler(ctx context.Context, request mcp.Call
 	}
 	response := listObjectsResponse{
 		Database: dbName,
-		Dialect:  a.getSQLDialectName(),
+		Dialect:  a.driver.DisplayName(),
 		Objects:  objects, HasMore: more, NextCursor: cursor,
 	}
 	return newJSONToolResult(response)
@@ -308,7 +308,7 @@ func (a *AppServer) describeObjectToolHandler(ctx context.Context, request mcp.C
 		return newJSONToolResult(results[0])
 	}
 	return newJSONToolResult(map[string]interface{}{
-		"dialect": a.getSQLDialectName(),
+		"dialect": a.driver.DisplayName(),
 		"matches": results,
 	})
 }
@@ -469,43 +469,6 @@ func (a *AppServer) getDBVersion() string {
 	return version
 }
 
-func (a *AppServer) getSQLDialectName() string {
-	switch a.driver {
-	case dsn.DriverMySQL:
-		return "MySQL"
-	case dsn.DriverMariaDB:
-		return "MariaDB"
-	case dsn.DriverPercona:
-		return "Percona Server for MySQL"
-	case dsn.DriverTiDB:
-		return "TiDB"
-	case dsn.DriverDoris:
-		return "Apache Doris"
-	case dsn.DriverOceanBase:
-		return "OceanBase"
-	case dsn.DriverStarRocks:
-		return "StarRocks"
-	case dsn.DriverPostgres:
-		return "PostgreSQL"
-	case dsn.DriverCockroach:
-		return "CockroachDB"
-	case dsn.DriverGreenplum:
-		return "Greenplum"
-	case dsn.DriverOpenGauss:
-		return "openGauss"
-	case dsn.DriverMogDB:
-		return "MogDB"
-	case dsn.DriverSQLite:
-		return "SQLite"
-	case dsn.DriverMSSQL:
-		return "SQL Server"
-	case dsn.DriverClickHouse:
-		return "ClickHouse"
-	default:
-		return "SQL"
-	}
-}
-
 // ============================================================
 // Driver-Specific Queries for Definitions
 // ============================================================
@@ -515,7 +478,7 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 	obj := parseQualifiedObjectName(objectName)
 	response := objectDescriptionResponse{
 		Object:  objectInfo{Type: "table", Schema: obj.Schema, Name: obj.Name},
-		Dialect: a.getSQLDialectName(),
+		Dialect: a.driver.DisplayName(),
 	}
 
 	switch a.driver {
@@ -608,7 +571,7 @@ func (a *AppServer) getViewDefinition(ctx context.Context, objectName string) (o
 	obj := parseQualifiedObjectName(objectName)
 	response := objectDescriptionResponse{
 		Object:  objectInfo{Type: "view", Schema: obj.Schema, Name: obj.Name},
-		Dialect: a.getSQLDialectName(),
+		Dialect: a.driver.DisplayName(),
 	}
 	var row *sql.Row
 
@@ -643,7 +606,7 @@ func (a *AppServer) getProcedureDefinition(ctx context.Context, objectName strin
 	obj := parseQualifiedObjectName(objectName)
 	response := objectDescriptionResponse{
 		Object:  objectInfo{Type: "procedure", Schema: obj.Schema, Name: obj.Name},
-		Dialect: a.getSQLDialectName(),
+		Dialect: a.driver.DisplayName(),
 	}
 	var row *sql.Row
 
@@ -682,7 +645,7 @@ func (a *AppServer) getFunctionDefinition(ctx context.Context, objectName string
 	obj := parseQualifiedObjectName(objectName)
 	response := objectDescriptionResponse{
 		Object:  objectInfo{Type: "function", Schema: obj.Schema, Name: obj.Name},
-		Dialect: a.getSQLDialectName(),
+		Dialect: a.driver.DisplayName(),
 	}
 	var row *sql.Row
 

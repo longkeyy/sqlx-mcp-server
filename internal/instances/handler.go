@@ -345,7 +345,7 @@ func (m *Manager) serveSetDefault(w http.ResponseWriter, r *http.Request) {
 func newInstanceView(rec record) instanceView {
 	driver, dialect := "unknown", "SQL"
 	if cfg, err := dsn.Parse(rec.DSN); err == nil {
-		driver, dialect = string(cfg.Driver), dialectName(cfg.Driver)
+		driver, dialect = string(cfg.Driver), cfg.Driver.DisplayName()
 	}
 	view := instanceView{
 		ID:           rec.ID,
@@ -369,44 +369,6 @@ func newInstanceView(rec record) instanceView {
 		view.TestedAt = formatUnix(rec.TestedAt)
 	}
 	return view
-}
-
-// dialectName mirrors the product's display name for each supported driver.
-func dialectName(d dsn.Driver) string {
-	switch d {
-	case dsn.DriverMySQL:
-		return "MySQL"
-	case dsn.DriverMariaDB:
-		return "MariaDB"
-	case dsn.DriverPercona:
-		return "Percona Server for MySQL"
-	case dsn.DriverTiDB:
-		return "TiDB"
-	case dsn.DriverDoris:
-		return "Apache Doris"
-	case dsn.DriverOceanBase:
-		return "OceanBase"
-	case dsn.DriverStarRocks:
-		return "StarRocks"
-	case dsn.DriverPostgres:
-		return "PostgreSQL"
-	case dsn.DriverCockroach:
-		return "CockroachDB"
-	case dsn.DriverGreenplum:
-		return "Greenplum"
-	case dsn.DriverOpenGauss:
-		return "openGauss"
-	case dsn.DriverMogDB:
-		return "MogDB"
-	case dsn.DriverSQLite:
-		return "SQLite"
-	case dsn.DriverMSSQL:
-		return "SQL Server"
-	case dsn.DriverClickHouse:
-		return "ClickHouse"
-	default:
-		return "SQL"
-	}
 }
 
 // decodeBody enforces a JSON content type, caps the body size and decodes one

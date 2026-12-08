@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -87,34 +85,20 @@ func (a *AppServer) buildMCPServer() *mcpserver.MCPServer {
 
 	s := mcpserver.NewMCPServer(instanceName, "1.0.0")
 
-	dbName := a.getCurrentDatabase()
-	dbVersion := a.getDBVersion()
-	dialectName := a.getSQLDialectName()
-	currentDatabase := databaseDescriptionContext(a.id, dbName, dialectName, dbVersion, a.memo)
+	current := " " + DatabaseContext{
+		InstanceID: a.id,
+		Database:   a.getCurrentDatabase(),
+		Driver:     a.driver,
+		Version:    a.getDBVersion(),
+		Memo:       a.memo,
+	}.Describe()
 
-	queryDesc := fmt.Sprintf("Execute a read-oriented SQL query (SELECT, WITH, EXPLAIN, SHOW, DESCRIBE). Results are returned as compact JSON with columns plus row arrays. %s", currentDatabase)
-	executeDesc := fmt.Sprintf("Execute a write operation: DML (INSERT/UPDATE/DELETE), DDL (CREATE/ALTER/DROP), or call a stored procedure. %s", currentDatabase)
-	listObjectsDesc := fmt.Sprintf("List database objects (tables, views, procedures, functions) as JSON object records. Table series are collapsed into table_group entries; pass group_id to expand. %s", currentDatabase)
-	describeDesc := fmt.Sprintf("Describe a database object (table, view, procedure, function) as JSON metadata. %s", currentDatabase)
-
-	s.AddTool(queryTool(queryDesc), a.queryToolHandler)
-	s.AddTool(executeTool(executeDesc), a.executeToolHandler)
-	s.AddTool(listObjectsTool(listObjectsDesc), a.listObjectsToolHandler)
-	s.AddTool(describeObjectTool(describeDesc), a.describeObjectToolHandler)
+	s.AddTool(queryTool(QueryDescription+current), a.queryToolHandler)
+	s.AddTool(executeTool(ExecuteDescription+current), a.executeToolHandler)
+	s.AddTool(listObjectsTool(ListObjectsDescription+current), a.listObjectsToolHandler)
+	s.AddTool(describeObjectTool(DescribeObjectDescription+current), a.describeObjectToolHandler)
 
 	return s
-}
-
-func databaseDescriptionContext(instanceID, dbName, dialectName, dbVersion, memo string) string {
-	context := fmt.Sprintf("Current database instance: %s; database: %s (%s %s).", instanceID, dbName, dialectName, dbVersion)
-	if strings.TrimSpace(memo) != "" {
-		// Quote the memo so it reads as data: embedded quotes, backslashes and
-		// any remaining control characters are escaped instead of breaking the
-		// surrounding description. Config normalizes memos to one line, but the
-		// description is built from whatever the caller passed in.
-		context += " Instance memo: " + strconv.Quote(strings.TrimSpace(memo)) + "."
-	}
-	return context
 }
 
 func BuildAppServers(configs []config.DatabaseConfig) (map[string]*AppServer, error) {
