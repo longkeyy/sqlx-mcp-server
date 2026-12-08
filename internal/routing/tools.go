@@ -22,13 +22,21 @@ const (
 	toolListInstances  = "list_instances"
 )
 
+// The gateway serves many databases, so its descriptions cannot name one.
+// They keep the base wording and send the model to list_instances for the
+// target's dialect.
+const (
+	selectorHint = ` Pass the target in "instance".`
+	dialectHint  = ` Pass the target in "instance" and write SQL in the dialect that list_instances reports for it.`
+)
+
 // unifiedTools returns the gateway tool definitions. They keep the baseline
 // tool names, description wording and arguments from internal/server and add
 // one required "instance" selector.
 func unifiedTools() []mcp.Tool {
 	return []mcp.Tool{
 		mcp.NewTool(toolQuery,
-			mcp.WithDescription("Execute a read-oriented SQL query (SELECT, WITH, EXPLAIN, SHOW, DESCRIBE) on the instance named by \"instance\". Results are returned as compact JSON with columns plus row arrays."),
+			mcp.WithDescription(sqlmcp.QueryDescription+dialectHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -42,7 +50,7 @@ func unifiedTools() []mcp.Tool {
 			),
 		),
 		mcp.NewTool(toolExecute,
-			mcp.WithDescription("Execute a write operation (DML, DDL, or a stored procedure call) on the instance named by \"instance\"."),
+			mcp.WithDescription(sqlmcp.ExecuteDescription+dialectHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -57,7 +65,7 @@ func unifiedTools() []mcp.Tool {
 			mcp.WithString("cursor", mcp.Description("Opaque continuation cursor from previous page")),
 			mcp.WithBoolean("group_shards", mcp.Description("Collapse table series whose names differ only by a numeric, hex, or date suffix (shards, partitions); default true")),
 			mcp.WithString("group_id", mcp.Description("Expand a table group into real members")),
-			mcp.WithDescription("List database objects (tables, views, procedures, functions) on the instance named by \"instance\" as JSON object records. Table series are collapsed into table_group entries; pass group_id to expand."),
+			mcp.WithDescription(sqlmcp.ListObjectsDescription+selectorHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -70,7 +78,7 @@ func unifiedTools() []mcp.Tool {
 			),
 		),
 		mcp.NewTool(toolDescribeObject,
-			mcp.WithDescription("Describe a database object (table, view, procedure, function) on the instance named by \"instance\" as JSON metadata."),
+			mcp.WithDescription(sqlmcp.DescribeObjectDescription+selectorHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -134,7 +142,7 @@ func fixedTools() []mcp.Tool {
 func (r *Router) buildUnifiedServer() *mcpserver.MCPServer {
 	s := mcpserver.NewMCPServer("sqlx-mcp-gateway", "1.0.0")
 	s.AddTool(mcp.NewTool(toolListInstances,
-		mcp.WithDescription("List the database instances available through this gateway. Returns IDs, names, dialects, memos and availability. Credentials and DSNs are never exposed."),
+		mcp.WithDescription("List the database instances available through this gateway. Returns IDs, names, dialects (with MySQL or PostgreSQL compatibility for derived engines), memos and availability. Credentials and DSNs are never exposed."),
 	), r.listInstancesHandler)
 	for _, tool := range unifiedTools() {
 		name := tool.Name
@@ -189,8 +197,12 @@ type instanceDescriptor struct {
 	ID      string `json:"id"`
 	Name    string `json:"name,omitempty"`
 	Dialect string `json:"dialect,omitempty"`
-	Memo    string `json:"memo,omitempty"`
-	Status  string `json:"status"`
+	// CompatibleWith is the dialect family of a derived engine, for example
+	// "MySQL" for Apache Doris; empty for MySQL, PostgreSQL and standalone
+	// dialects.
+	CompatibleWith string `json:"compatible_with,omitempty"`
+	Memo           string `json:"memo,omitempty"`
+	Status         string `json:"status"`
 }
 
 type listInstancesResponse struct {
@@ -214,6 +226,7 @@ func (r *Router) listInstancesHandler(ctx context.Context, _ mcp.CallToolRequest
 		descriptor := instanceDescriptor{ID: cfg.ID, Name: cfg.Name, Memo: cfg.Memo, Status: "available"}
 		if parsed, parseErr := dsn.Parse(cfg.DSN); parseErr == nil {
 			descriptor.Dialect = parsed.Driver.DisplayName()
+			descriptor.CompatibleWith = parsed.Driver.CompatibleWith()
 		}
 		instances = append(instances, descriptor)
 	}

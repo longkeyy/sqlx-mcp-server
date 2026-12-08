@@ -155,3 +155,48 @@ func TestFixedServerDescribesDatabaseOverStdio(t *testing.T) {
 	registry.remove("alpha")
 	assertDescriptions(t, list(), "")
 }
+
+// The gateway cannot name one database, so its descriptions keep the base
+// wording and point the model at list_instances for the target's dialect.
+func TestUnifiedToolDescriptionsPointAtListInstances(t *testing.T) {
+	h := newHarness(t, newMemRegistry())
+	tools := h.client(t, "/mcp", nil).tools(t)
+	got := toolDescriptions(tools)
+	sqlTools := ` Pass the target in "instance" and write SQL in the dialect that list_instances reports for it.`
+	metadataTools := ` Pass the target in "instance".`
+	want := map[string]string{
+		toolQuery:          sqlmcp.QueryDescription + sqlTools,
+		toolExecute:        sqlmcp.ExecuteDescription + sqlTools,
+		toolListObjects:    sqlmcp.ListObjectsDescription + metadataTools,
+		toolDescribeObject: sqlmcp.DescribeObjectDescription + metadataTools,
+	}
+	for name, description := range want {
+		if got[name] != description {
+			t.Errorf("%s description =\n  %s\nwant\n  %s", name, got[name], description)
+		}
+	}
+	if !strings.Contains(got[toolListInstances], "MySQL or PostgreSQL compatibility") {
+		t.Errorf("list_instances description does not mention compatibility: %s", got[toolListInstances])
+	}
+}
+
+func TestListInstancesReportsDialectCompatibility(t *testing.T) {
+	registry := newMemRegistry()
+	registry.put("bi", "doris://user:secret@127.0.0.1:1/dw")
+	registry.put("crm", "postgres://user:secret@127.0.0.1:1/crm")
+	h := newHarness(t, registry)
+
+	payload := h.client(t, "/mcp", nil).mustCall(t, toolListInstances, map[string]any{})
+	instances, _ := payload["instances"].([]any)
+	if len(instances) != 2 {
+		t.Fatalf("want two instances, got %v", payload)
+	}
+	bi, _ := instances[0].(map[string]any)
+	crm, _ := instances[1].(map[string]any)
+	if bi["dialect"] != "Apache Doris" || bi["compatible_with"] != "MySQL" {
+		t.Errorf("bi descriptor = %v", bi)
+	}
+	if _, ok := crm["compatible_with"]; ok || crm["dialect"] != "PostgreSQL" {
+		t.Errorf("crm descriptor = %v", crm)
+	}
+}

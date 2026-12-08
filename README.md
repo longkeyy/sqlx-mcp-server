@@ -359,7 +359,10 @@ http://127.0.0.1:8088/sse?token=change-me
 
 Gateway calls require `instance` for all database tools below. Fixed-instance
 endpoints omit it. `list_instances()` is available only on the gateway and returns
-instance IDs and descriptive metadata without credentials.
+instance IDs, names, memos and `dialect` without credentials; MySQL- and
+PostgreSQL-derived engines also report `compatible_with` (`"MySQL"` or
+`"PostgreSQL"`). Gateway `query` and `execute` descriptions tell the model to
+write SQL in the dialect `list_instances` reports for the target instance.
 
 On fixed-instance endpoints and stdio, every tool description ends with the bound
 database so the model writes SQL for the right dialect, for example
@@ -457,7 +460,7 @@ The server creates one runtime instance per configured database. Each instance o
 - A parsed URL-style DSN.
 - A dedicated `database/sql` connection pool.
 - A database dialect.
-- A database-specific MCP server. The multi-instance gateway exposes generic tool schemas and returns names/memos through `list_instances`; fixed `/db/{id}/...` endpoints describe their bound database in every tool description.
+- A database-specific MCP server. The multi-instance gateway exposes generic tool schemas and returns names, memos and dialects through `list_instances`; fixed `/db/{id}/...` endpoints describe their bound database in every tool description.
 
 Multi-instance gateways select the target explicitly with the `instance` argument. Fixed-instance paths bind the target and reject overrides. Managed configurations are resolved at operation boundaries; existing calls finish on their original pool.
 
