@@ -52,6 +52,17 @@ jobs:
       - name: Test with race detector
         run: go test -race -coverprofile=coverage.out ./...
 
+      - name: Upload coverage profile
+        # Kept for a week so a failed coverage gate can be inspected with
+        # gh run download <run-id> -n coverage, then go tool cover -func.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Enforce coverage minimum
         run: |
           total="$(go tool cover -func=coverage.out | awk '/^total:/ { sub(/%/, "", $NF); print $NF }')"
