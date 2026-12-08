@@ -11,6 +11,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/longkeyy/sqlx-mcp-server/internal/dsn"
+	sqlmcp "github.com/longkeyy/sqlx-mcp-server/internal/server"
 )
 
 const (
@@ -85,9 +86,20 @@ func unifiedTools() []mcp.Tool {
 	}
 }
 
+// baseDescriptions is the direct server's wording for each forwarded tool.
+// Fixed endpoints advertise it and append the bound instance's context when a
+// client lists tools.
+var baseDescriptions = map[string]string{
+	toolQuery:          sqlmcp.QueryDescription,
+	toolExecute:        sqlmcp.ExecuteDescription,
+	toolListObjects:    sqlmcp.ListObjectsDescription,
+	toolDescribeObject: sqlmcp.DescribeObjectDescription,
+}
+
 // fixedTools derives the /db/{id}/... schemas from the unified ones by dropping
 // the instance selector. Deriving instead of restating keeps the two schemas in
-// lockstep: a baseline argument added to one shows up in both.
+// lockstep: a baseline argument added to one shows up in both. Descriptions use
+// the base wording, which never mentions the selector.
 func fixedTools() []mcp.Tool {
 	unified := unifiedTools()
 	fixed := make([]mcp.Tool, len(unified))
@@ -110,6 +122,7 @@ func fixedTools() []mcp.Tool {
 			schema.Required = append(schema.Required, name)
 		}
 		tool.InputSchema = schema
+		tool.Description = baseDescriptions[tool.Name]
 		fixed[i] = tool
 	}
 	return fixed
@@ -135,7 +148,7 @@ func (r *Router) buildUnifiedServer() *mcpserver.MCPServer {
 // buildFixedServer creates the server for /db/{id}/... The instance is bound to
 // the URL, so the schemas have no selector and supplying one is rejected.
 func (r *Router) buildFixedServer(id string) *mcpserver.MCPServer {
-	s := mcpserver.NewMCPServer("sqlx-mcp-gateway", "1.0.0")
+	s := mcpserver.NewMCPServer("sqlx-mcp-gateway", "1.0.0", mcpserver.WithToolFilter(r.describeFixedTools(id)))
 	for _, tool := range fixedTools() {
 		name := tool.Name
 		s.AddTool(tool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -143,6 +156,31 @@ func (r *Router) buildFixedServer(id string) *mcpserver.MCPServer {
 		})
 	}
 	return s
+}
+
+// describeFixedTools appends the bound instance's database, dialect and memo
+// to every tool description each time a client lists tools. It reads the
+// registry, never the database, so discovery works for unreachable instances
+// and instance edits show up on the next listing. If the instance cannot be
+// resolved or its DSN parsed, the base descriptions are returned unchanged.
+// The listed tools are copies, so editing them leaves the registered
+// definitions alone.
+func (r *Router) describeFixedTools(id string) mcpserver.ToolFilterFunc {
+	return func(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+		cfg, err := r.registry.Resolve(ctx, id)
+		if err != nil {
+			return tools
+		}
+		parsed, err := dsn.Parse(cfg.DSN)
+		if err != nil {
+			return tools
+		}
+		current := " " + sqlmcp.ContextFromDSN(id, cfg.Memo, parsed).Describe()
+		for i := range tools {
+			tools[i].Description += current
+		}
+		return tools
+	}
 }
 
 // instanceDescriptor is the public discovery record. It intentionally carries
