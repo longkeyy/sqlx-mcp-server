@@ -94,7 +94,7 @@ func (a *AppServer) buildMCPServer() *mcpserver.MCPServer {
 
 	queryDesc := fmt.Sprintf("Execute a read-oriented SQL query (SELECT, WITH, EXPLAIN, SHOW, DESCRIBE). Results are returned as compact JSON with columns plus row arrays. %s", currentDatabase)
 	executeDesc := fmt.Sprintf("Execute a write operation: DML (INSERT/UPDATE/DELETE), DDL (CREATE/ALTER/DROP), or call a stored procedure. %s", currentDatabase)
-	listObjectsDesc := fmt.Sprintf("List database objects (tables, views, procedures, functions) as JSON object records. %s", currentDatabase)
+	listObjectsDesc := fmt.Sprintf("List database objects (tables, views, procedures, functions) as JSON object records. Table series are collapsed into table_group entries; pass group_id to expand. %s", currentDatabase)
 	describeDesc := fmt.Sprintf("Describe a database object (table, view, procedure, function) as JSON metadata. %s", currentDatabase)
 
 	s.AddTool(queryTool(queryDesc), a.queryToolHandler)

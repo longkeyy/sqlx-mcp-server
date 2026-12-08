@@ -30,6 +30,7 @@ type objectInfo struct {
 	Kind        string   `json:"kind,omitempty"`
 	Prefix      string   `json:"prefix,omitempty"`
 	Rule        string   `json:"rule,omitempty"`
+	NamePattern string   `json:"name_pattern,omitempty"`
 	MemberCount int      `json:"member_count,omitempty"`
 	Examples    []string `json:"examples,omitempty"`
 	GroupID     string   `json:"group_id,omitempty"`
@@ -88,7 +89,11 @@ func executeTool(desc string) mcp.Tool {
 }
 
 func listObjectsTool(desc string) mcp.Tool {
-	return mcp.NewTool("list_objects", mcp.WithNumber("page_size"), mcp.WithString("cursor"), mcp.WithBoolean("group_shards"), mcp.WithString("group_id"),
+	return mcp.NewTool("list_objects",
+		mcp.WithNumber("page_size", mcp.Description("Page size: integer 1..1000; default 1000")),
+		mcp.WithString("cursor", mcp.Description("Opaque continuation cursor from previous page")),
+		mcp.WithBoolean("group_shards", mcp.Description("Collapse table series whose names differ only by a numeric, hex, or date suffix (shards, partitions); default true")),
+		mcp.WithString("group_id", mcp.Description("Expand a table group into real members")),
 		mcp.WithDescription(desc),
 		mcp.WithString("type",
 			mcp.Description("Object type to list: table, view, procedure, function, or all (default: all)"),
