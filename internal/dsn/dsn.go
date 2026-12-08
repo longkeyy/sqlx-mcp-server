@@ -54,7 +54,7 @@ type Config struct {
 //   - opengauss://user:pass@host:port/dbname?params
 //   - mogdb://user:pass@host:port/dbname?params
 //   - sqlite:///path/to/db.sqlite
-//   - sqlserver://user:pass@host:port/dbname?params
+//   - sqlserver://user:pass@host:port[/instance]?database=dbname&params
 //   - clickhouse://user:pass@host:port/dbname?params
 func Parse(dsn string) (*Config, error) {
 	if dsn == "" {
@@ -110,7 +110,10 @@ func Parse(dsn string) (*Config, error) {
 		config.SQLDriver = string(DriverPostgres)
 		config.ConnStr = replaceDSNScheme(dsnWithoutScheme, string(DriverPostgres))
 	case DriverMSSQL:
+		// go-mssqldb reads the URL path as the server instance name; the
+		// database is the "database" query parameter.
 		config.ConnStr = dsnWithoutScheme
+		config.Database = u.Query().Get("database")
 	case DriverClickHouse:
 		config.ConnStr = dsnWithoutScheme
 	default:
@@ -124,31 +127,32 @@ func Parse(dsn string) (*Config, error) {
 	return config, nil
 }
 
+// driverSchemes maps each accepted DSN scheme prefix to its driver.
+var driverSchemes = []struct {
+	prefix string
+	driver Driver
+}{
+	{"mysql://", DriverMySQL},
+	{"mariadb://", DriverMariaDB},
+	{"percona://", DriverPercona},
+	{"tidb://", DriverTiDB},
+	{"doris://", DriverDoris},
+	{"oceanbase://", DriverOceanBase},
+	{"starrocks://", DriverStarRocks},
+	{"postgresql://", DriverPostgres},
+	{"postgres://", DriverPostgres},
+	{"cockroach://", DriverCockroach},
+	{"greenplum://", DriverGreenplum},
+	{"opengauss://", DriverOpenGauss},
+	{"mogdb://", DriverMogDB},
+	{"sqlite://", DriverSQLite},
+	{"sqlserver://", DriverMSSQL},
+	{"clickhouse://", DriverClickHouse},
+}
+
 // detectDriver extracts driver type from DSN scheme
 func detectDriver(dsn string) (Driver, string) {
-	schemes := []struct {
-		prefix string
-		driver Driver
-	}{
-		{"mysql://", DriverMySQL},
-		{"mariadb://", DriverMariaDB},
-		{"percona://", DriverPercona},
-		{"tidb://", DriverTiDB},
-		{"doris://", DriverDoris},
-		{"oceanbase://", DriverOceanBase},
-		{"starrocks://", DriverStarRocks},
-		{"postgresql://", DriverPostgres},
-		{"postgres://", DriverPostgres},
-		{"cockroach://", DriverCockroach},
-		{"greenplum://", DriverGreenplum},
-		{"opengauss://", DriverOpenGauss},
-		{"mogdb://", DriverMogDB},
-		{"sqlite://", DriverSQLite},
-		{"sqlserver://", DriverMSSQL},
-		{"clickhouse://", DriverClickHouse},
-	}
-
-	for _, s := range schemes {
+	for _, s := range driverSchemes {
 		if strings.HasPrefix(dsn, s.prefix) {
 			return s.driver, dsn
 		}

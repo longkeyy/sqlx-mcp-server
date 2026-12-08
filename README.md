@@ -246,7 +246,7 @@ DB_REPORTING_NAME=reporting-db
 DB_REPORTING_MEMO=Analytics and BI replica
 ```
 
-`DB_MEMO` and `DB_{ID}_MEMO` appear in gateway `list_instances` results so agents can distinguish instances. Static stdio also includes memos in its database-specific tool descriptions. Memos are quoted, collapsed to one line, stripped of control characters, and capped at 200 characters; changes produce a warning.
+`DB_MEMO` and `DB_{ID}_MEMO` appear in gateway `list_instances` results so agents can distinguish instances. Fixed `/db/{id}/...` endpoints and stdio also put the memo in every tool description, next to the instance ID, database name and dialect. Memos are quoted, collapsed to one line, stripped of control characters, and capped at 200 characters; changes produce a warning.
 
 If `DB_URL` is not set, the default database is one of the named databases, so `DB_NAME` and `DB_MEMO` also name and describe it. They apply when `DEFAULT_DB` selects the database, or when it is the only configured database. `DB_{ID}_NAME` and `DB_{ID}_MEMO` always win over them. When several databases are configured without `DEFAULT_DB`, nothing says which one the global values describe, so they are not applied and a warning asks for `DEFAULT_DB` or the per-id keys.
 
@@ -359,7 +359,19 @@ http://127.0.0.1:8088/sse?token=change-me
 
 Gateway calls require `instance` for all database tools below. Fixed-instance
 endpoints omit it. `list_instances()` is available only on the gateway and returns
-instance IDs and descriptive metadata without credentials.
+instance IDs, names, memos and `dialect` without credentials; MySQL- and
+PostgreSQL-derived engines also report `compatible_with` (`"MySQL"` or
+`"PostgreSQL"`). Gateway `query` and `execute` descriptions tell the model to
+write SQL in the dialect `list_instances` reports for the target instance.
+
+On fixed-instance endpoints and stdio, every tool description ends with the bound
+database so the model writes SQL for the right dialect, for example
+`Current database instance: sales; database: shop (PostgreSQL). Instance memo: "orders".`
+MySQL- and PostgreSQL-derived engines name their family, such as
+`(Apache Doris, MySQL-compatible)`. Fixed endpoints rebuild the sentence from the
+instance configuration each time tools are listed, without connecting, so they
+omit the server version and reflect instance edits; static stdio (no `DATA_DIR`)
+connects at startup and includes the version.
 
 ### `query`
 
@@ -448,7 +460,7 @@ The server creates one runtime instance per configured database. Each instance o
 - A parsed URL-style DSN.
 - A dedicated `database/sql` connection pool.
 - A database dialect.
-- A database-specific MCP server. HTTP gateways expose generic tool schemas and return names/memos through `list_instances`.
+- A database-specific MCP server. The multi-instance gateway exposes generic tool schemas and returns names, memos and dialects through `list_instances`; fixed `/db/{id}/...` endpoints describe their bound database in every tool description.
 
 Multi-instance gateways select the target explicitly with the `instance` argument. Fixed-instance paths bind the target and reject overrides. Managed configurations are resolved at operation boundaries; existing calls finish on their original pool.
 

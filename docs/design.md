@@ -184,6 +184,8 @@ Tool responses should contain facts and explicit metadata, not hidden instructio
 
 If the model should inspect an object before querying it, that belongs in the tool description or client policy, not as concealed instructions inside a data response.
 
+Tool descriptions carry the database context so the model writes SQL for the right dialect. Each one ends with `Current database instance: <id>; database: <name> (<dialect> <version>, <family>-compatible).` and the quoted memo; parts that are unknown are omitted, and the family appears only for MySQL- and PostgreSQL-derived engines. The direct server builds the sentence once from a live connection. Fixed gateway endpoints (`/db/{id}/...` and managed stdio) rebuild it from the instance registry on every `tools/list` without connecting, so discovery works for unreachable databases, picks up instance edits, and omits the version. The multi-instance gateway cannot name one database, so its descriptions keep the base wording and tell the model to write SQL in the dialect `list_instances` reports; each descriptor carries `dialect` and, for derived engines, `compatible_with`.
+
 ## Code Organization
 
 The project follows the usual Go binary plus internal package layout:

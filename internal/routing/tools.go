@@ -11,6 +11,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/longkeyy/sqlx-mcp-server/internal/dsn"
+	sqlmcp "github.com/longkeyy/sqlx-mcp-server/internal/server"
 )
 
 const (
@@ -21,13 +22,21 @@ const (
 	toolListInstances  = "list_instances"
 )
 
+// The gateway serves many databases, so its descriptions cannot name one.
+// They keep the base wording and send the model to list_instances for the
+// target's dialect.
+const (
+	selectorHint = ` Pass the target in "instance".`
+	dialectHint  = ` Pass the target in "instance" and write SQL in the dialect that list_instances reports for it.`
+)
+
 // unifiedTools returns the gateway tool definitions. They keep the baseline
 // tool names, description wording and arguments from internal/server and add
 // one required "instance" selector.
 func unifiedTools() []mcp.Tool {
 	return []mcp.Tool{
 		mcp.NewTool(toolQuery,
-			mcp.WithDescription("Execute a read-oriented SQL query (SELECT, WITH, EXPLAIN, SHOW, DESCRIBE) on the instance named by \"instance\". Results are returned as compact JSON with columns plus row arrays."),
+			mcp.WithDescription(sqlmcp.QueryDescription+dialectHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -41,7 +50,7 @@ func unifiedTools() []mcp.Tool {
 			),
 		),
 		mcp.NewTool(toolExecute,
-			mcp.WithDescription("Execute a write operation (DML, DDL, or a stored procedure call) on the instance named by \"instance\"."),
+			mcp.WithDescription(sqlmcp.ExecuteDescription+dialectHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -56,7 +65,7 @@ func unifiedTools() []mcp.Tool {
 			mcp.WithString("cursor", mcp.Description("Opaque continuation cursor from previous page")),
 			mcp.WithBoolean("group_shards", mcp.Description("Collapse table series whose names differ only by a numeric, hex, or date suffix (shards, partitions); default true")),
 			mcp.WithString("group_id", mcp.Description("Expand a table group into real members")),
-			mcp.WithDescription("List database objects (tables, views, procedures, functions) on the instance named by \"instance\" as JSON object records. Table series are collapsed into table_group entries; pass group_id to expand."),
+			mcp.WithDescription(sqlmcp.ListObjectsDescription+selectorHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -69,7 +78,7 @@ func unifiedTools() []mcp.Tool {
 			),
 		),
 		mcp.NewTool(toolDescribeObject,
-			mcp.WithDescription("Describe a database object (table, view, procedure, function) on the instance named by \"instance\" as JSON metadata."),
+			mcp.WithDescription(sqlmcp.DescribeObjectDescription+selectorHint),
 			mcp.WithString("instance",
 				mcp.Required(),
 				mcp.Description("Database instance ID to route this call to (see list_instances)"),
@@ -85,9 +94,20 @@ func unifiedTools() []mcp.Tool {
 	}
 }
 
+// baseDescriptions is the direct server's wording for each forwarded tool.
+// Fixed endpoints advertise it and append the bound instance's context when a
+// client lists tools.
+var baseDescriptions = map[string]string{
+	toolQuery:          sqlmcp.QueryDescription,
+	toolExecute:        sqlmcp.ExecuteDescription,
+	toolListObjects:    sqlmcp.ListObjectsDescription,
+	toolDescribeObject: sqlmcp.DescribeObjectDescription,
+}
+
 // fixedTools derives the /db/{id}/... schemas from the unified ones by dropping
 // the instance selector. Deriving instead of restating keeps the two schemas in
-// lockstep: a baseline argument added to one shows up in both.
+// lockstep: a baseline argument added to one shows up in both. Descriptions use
+// the base wording, which never mentions the selector.
 func fixedTools() []mcp.Tool {
 	unified := unifiedTools()
 	fixed := make([]mcp.Tool, len(unified))
@@ -110,6 +130,7 @@ func fixedTools() []mcp.Tool {
 			schema.Required = append(schema.Required, name)
 		}
 		tool.InputSchema = schema
+		tool.Description = baseDescriptions[tool.Name]
 		fixed[i] = tool
 	}
 	return fixed
@@ -121,7 +142,7 @@ func fixedTools() []mcp.Tool {
 func (r *Router) buildUnifiedServer() *mcpserver.MCPServer {
 	s := mcpserver.NewMCPServer("sqlx-mcp-gateway", "1.0.0")
 	s.AddTool(mcp.NewTool(toolListInstances,
-		mcp.WithDescription("List the database instances available through this gateway. Returns IDs, names, dialects, memos and availability. Credentials and DSNs are never exposed."),
+		mcp.WithDescription("List the database instances available through this gateway. Returns IDs, names, dialects (with MySQL or PostgreSQL compatibility for derived engines), memos and availability. Credentials and DSNs are never exposed."),
 	), r.listInstancesHandler)
 	for _, tool := range unifiedTools() {
 		name := tool.Name
@@ -135,7 +156,7 @@ func (r *Router) buildUnifiedServer() *mcpserver.MCPServer {
 // buildFixedServer creates the server for /db/{id}/... The instance is bound to
 // the URL, so the schemas have no selector and supplying one is rejected.
 func (r *Router) buildFixedServer(id string) *mcpserver.MCPServer {
-	s := mcpserver.NewMCPServer("sqlx-mcp-gateway", "1.0.0")
+	s := mcpserver.NewMCPServer("sqlx-mcp-gateway", "1.0.0", mcpserver.WithToolFilter(r.describeFixedTools(id)))
 	for _, tool := range fixedTools() {
 		name := tool.Name
 		s.AddTool(tool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -145,14 +166,43 @@ func (r *Router) buildFixedServer(id string) *mcpserver.MCPServer {
 	return s
 }
 
+// describeFixedTools appends the bound instance's database, dialect and memo
+// to every tool description each time a client lists tools. It reads the
+// registry, never the database, so discovery works for unreachable instances
+// and instance edits show up on the next listing. If the instance cannot be
+// resolved or its DSN parsed, the base descriptions are returned unchanged.
+// The listed tools are copies, so editing them leaves the registered
+// definitions alone.
+func (r *Router) describeFixedTools(id string) mcpserver.ToolFilterFunc {
+	return func(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+		cfg, err := r.registry.Resolve(ctx, id)
+		if err != nil {
+			return tools
+		}
+		parsed, err := dsn.Parse(cfg.DSN)
+		if err != nil {
+			return tools
+		}
+		current := " " + sqlmcp.ContextFromDSN(id, cfg.Memo, parsed).Describe()
+		for i := range tools {
+			tools[i].Description += current
+		}
+		return tools
+	}
+}
+
 // instanceDescriptor is the public discovery record. It intentionally carries
 // no DSN or credential material.
 type instanceDescriptor struct {
 	ID      string `json:"id"`
 	Name    string `json:"name,omitempty"`
 	Dialect string `json:"dialect,omitempty"`
-	Memo    string `json:"memo,omitempty"`
-	Status  string `json:"status"`
+	// CompatibleWith is the dialect family of a derived engine, for example
+	// "MySQL" for Apache Doris; empty for MySQL, PostgreSQL and standalone
+	// dialects.
+	CompatibleWith string `json:"compatible_with,omitempty"`
+	Memo           string `json:"memo,omitempty"`
+	Status         string `json:"status"`
 }
 
 type listInstancesResponse struct {
@@ -175,7 +225,8 @@ func (r *Router) listInstancesHandler(ctx context.Context, _ mcp.CallToolRequest
 	for _, cfg := range configs {
 		descriptor := instanceDescriptor{ID: cfg.ID, Name: cfg.Name, Memo: cfg.Memo, Status: "available"}
 		if parsed, parseErr := dsn.Parse(cfg.DSN); parseErr == nil {
-			descriptor.Dialect = describeDialect(parsed.Driver)
+			descriptor.Dialect = parsed.Driver.DisplayName()
+			descriptor.CompatibleWith = parsed.Driver.CompatibleWith()
 		}
 		instances = append(instances, descriptor)
 	}
@@ -238,43 +289,4 @@ func withoutInstance(arguments map[string]any) map[string]any {
 		trimmed[key] = value
 	}
 	return trimmed
-}
-
-// describeDialect maps the router-level driver names to the dialect labels
-// used by the baseline tools.
-func describeDialect(driver dsn.Driver) string {
-	switch driver {
-	case dsn.DriverSQLite:
-		return "SQLite"
-	case dsn.DriverMySQL:
-		return "MySQL"
-	case dsn.DriverMariaDB:
-		return "MariaDB"
-	case dsn.DriverPercona:
-		return "Percona Server for MySQL"
-	case dsn.DriverTiDB:
-		return "TiDB"
-	case dsn.DriverDoris:
-		return "Apache Doris"
-	case dsn.DriverOceanBase:
-		return "OceanBase"
-	case dsn.DriverStarRocks:
-		return "StarRocks"
-	case dsn.DriverPostgres:
-		return "PostgreSQL"
-	case dsn.DriverCockroach:
-		return "CockroachDB"
-	case dsn.DriverGreenplum:
-		return "Greenplum"
-	case dsn.DriverOpenGauss:
-		return "openGauss"
-	case dsn.DriverMogDB:
-		return "MogDB"
-	case dsn.DriverMSSQL:
-		return "SQL Server"
-	case dsn.DriverClickHouse:
-		return "ClickHouse"
-	default:
-		return strings.ToUpper(string(driver))
-	}
 }
