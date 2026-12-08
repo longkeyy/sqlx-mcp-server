@@ -396,16 +396,29 @@ Arguments:
 | `pattern` | no | Case-insensitive regex filter. |
 | `page_size` | no | Integer 1–1000; default 1000. |
 | `cursor` | no | Opaque continuation cursor from the preceding page. |
-| `group_shards` | no | Group suspected shard tables; default true. |
+| `group_shards` | no | Collapse table series that differ only by a numeric, hex, or date suffix; default true. |
 | `group_id` | no | Expand a returned group into real members. |
 
 Results include `objects`, `has_more`, and `next_cursor` (empty at the end).
-Filtering precedes grouping and pagination. Groups require at least four tables
-sharing a schema/prefix and suffix width: decimal `_0`…`_99`, or two-character
-hex suffixes with at least one a–f member. Group entries include `kind: table_group`,
-`prefix`, `rule`, `member_count`, limited `examples`, and `group_id`. These are naming
-heuristics, not proof of native partitions or identical schemas. Expand a group
-before describing a real table. Changed filters or metadata invalidate cursors.
+Filtering precedes grouping and pagination. A group needs at least four tables in
+one schema that share a base name and differ only by the suffix after an
+underscore, optionally led by `p` as in pg_partman and hash partition names:
+
+- `decimal`: 1–4 digits of any width (`t_0`…`t_15`, `user_0000`…`user_1023`,
+  `orders_p0`…`orders_p7`), or longer digit runs of one width.
+- `hex`: equal-width hex suffixes that mix digits and letters (`h_00`…`h_ff`,
+  `s_0`…`s_f`); words such as `beef` and codes such as `de` are not hex.
+- `date`: valid calendar suffixes such as `2024_01`, `2024_01_15`,
+  `2024_01_15_1400`, `20240115_140000`, `2024w05`, `2024q1`, and `y2006m02`,
+  and all-digit `YYYYMM` through `YYYYMMDDHHMMSS` series.
+
+The longest suffix wins, so `log_2024_01_15` belongs to a daily series of `log`.
+Group entries include `kind: table_group`, `prefix` (the base name), `rule`,
+`name_pattern` with the first and last member (`orders_p{2024_01..2024_12}`),
+`member_count`, up to three `examples`, and `group_id`; expansion lists members
+in suffix order. These are naming heuristics, not proof of native partitions or
+identical schemas. Expand a group before describing a real table. Changed
+filters or metadata invalidate cursors.
 
 ### `describe_object`
 
