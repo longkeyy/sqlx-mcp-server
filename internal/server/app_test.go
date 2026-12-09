@@ -51,8 +51,8 @@ func TestNewAppServerRedactsConnectionErrors(t *testing.T) {
 
 func TestBuildAppServersOpensAndClosesEveryDatabase(t *testing.T) {
 	apps, err := BuildAppServers([]config.DatabaseConfig{
-		testDatabaseConfig("first", "first", sqliteFileDSN(t, "first")),
-		testDatabaseConfig("second", "second", sqliteFileDSN(t, "second")),
+		testDatabaseConfig("first", "First DB", sqliteFileDSN(t, "first")),
+		testDatabaseConfig("second", "Second DB", sqliteFileDSN(t, "second")),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +84,8 @@ func TestBuildAppServersOpensAndClosesEveryDatabase(t *testing.T) {
 
 func TestBuildAppServersReturnsNothingWhenOneDatabaseFails(t *testing.T) {
 	apps, err := BuildAppServers([]config.DatabaseConfig{
-		testDatabaseConfig("good", "good", sqliteFileDSN(t, "good")),
-		testDatabaseConfig("bad", "bad", "mysql://alice:s3cr3t%zz@db.internal/app"),
+		testDatabaseConfig("good", "Good DB", sqliteFileDSN(t, "good")),
+		testDatabaseConfig("bad", "Bad DB", "mysql://alice:s3cr3t%zz@db.internal/app"),
 	})
 	if err == nil {
 		CloseAppServers(apps)
