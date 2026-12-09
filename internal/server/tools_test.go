@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/longkeyy/sqlx-mcp-server/internal/config"
@@ -134,6 +136,221 @@ func TestSQLiteToolHandlersUseInstanceConnection(t *testing.T) {
 	}
 }
 
+func TestSQLiteExecuteToolReportsAffectedRows(t *testing.T) {
+	ctx := context.Background()
+	app := newSQLiteApp(t, "execute")
+
+	// Run in order: each statement depends on the one before it.
+	steps := []struct {
+		sql  string
+		want string
+	}{
+		{"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)", "Operation successful."},
+		{"INSERT INTO items (name) VALUES ('a'), ('b')", "Operation successful. Rows affected: 2"},
+		{"UPDATE items SET name = 'c' WHERE id = -1", "Operation successful."},
+		{"DELETE FROM items WHERE id = 1", "Operation successful. Rows affected: 1"},
+	}
+	for _, step := range steps {
+		result, err := app.executeToolHandler(ctx, newToolRequest(map[string]interface{}{"sql": step.sql}))
+		if err != nil {
+			t.Fatalf("%s: %v", step.sql, err)
+		}
+		if got := toolResultText(t, result); got != step.want {
+			t.Fatalf("%s: got %q, want %q", step.sql, got, step.want)
+		}
+	}
+
+	var names []string
+	rows, err := app.db.QueryContext(ctx, "SELECT name FROM items ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names, []string{"b"}) {
+		t.Fatalf("expected only row b to remain, got %v", names)
+	}
+}
+
+func TestSQLiteExecuteToolRejectsBadInput(t *testing.T) {
+	app := newSQLiteApp(t, "execute-errors")
+
+	cases := []struct {
+		name string
+		args map[string]interface{}
+		want string
+	}{
+		{"missing sql", nil, "invalid or missing 'sql' parameter"},
+		{"non-string sql", map[string]interface{}{"sql": float64(1)}, "invalid or missing 'sql' parameter"},
+		{"unknown table", map[string]interface{}{"sql": "INSERT INTO missing_table VALUES (1)"}, "execution failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := app.executeToolHandler(context.Background(), newToolRequest(tc.args))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got result %+v and error %v", tc.want, result, err)
+			}
+		})
+	}
+}
+
+func TestSQLiteListObjectsFiltersByTypeAndPattern(t *testing.T) {
+	ctx := context.Background()
+	app := newSQLiteApp(t, "list-filters")
+	if _, err := app.db.ExecContext(ctx, `CREATE TABLE orders (id INTEGER PRIMARY KEY);
+CREATE TABLE order_items (order_id INTEGER);
+CREATE TABLE customers (id INTEGER PRIMARY KEY);
+CREATE VIEW order_totals AS SELECT order_id, COUNT(*) AS items FROM order_items GROUP BY order_id;`); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		args map[string]interface{}
+		want []string
+	}{
+		{"pattern ignores case and spans types", map[string]interface{}{"pattern": "^ORDER"}, []string{"order_items", "order_totals", "orders"}},
+		{"type narrows a pattern to views", map[string]interface{}{"type": "view", "pattern": "order"}, []string{"order_totals"}},
+		{"type ignores case", map[string]interface{}{"type": "TABLE"}, []string{"customers", "order_items", "orders"}},
+		{"pattern without matches", map[string]interface{}{"pattern": "^invoice"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := app.listObjectsToolHandler(ctx, newToolRequest(tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var resp listObjectsResponse
+			decodeToolJSON(t, result, &resp)
+			var got []string
+			for _, object := range resp.Objects {
+				got = append(got, object.Name)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSQLiteListObjectsRejectsBadFilters(t *testing.T) {
+	app := newSQLiteApp(t, "list-errors")
+
+	cases := []struct {
+		name string
+		args map[string]interface{}
+		want string
+	}{
+		{"invalid pattern", map[string]interface{}{"pattern": "orders("}, "invalid regex pattern"},
+		{"unsupported type", map[string]interface{}{"type": "index"}, "unsupported object type: index"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := app.listObjectsToolHandler(context.Background(), newToolRequest(tc.args))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got result %+v and error %v", tc.want, result, err)
+			}
+		})
+	}
+}
+
+func TestSQLiteDescribeObjectResolvesTypes(t *testing.T) {
+	ctx := context.Background()
+	app := newSQLiteApp(t, "describe")
+	if _, err := app.db.ExecContext(ctx, `CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL);
+CREATE VIEW big_orders AS SELECT id FROM orders WHERE total > 100;`); err != nil {
+		t.Fatal(err)
+	}
+
+	viewResult, err := app.describeObjectToolHandler(ctx, newToolRequest(map[string]interface{}{
+		"object_type": "VIEW",
+		"object_name": "big_orders",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view objectDescriptionResponse
+	decodeToolJSON(t, viewResult, &view)
+	if view.Object.Type != "view" || view.Object.Name != "big_orders" || !strings.Contains(view.Definition, "CREATE VIEW big_orders") {
+		t.Fatalf("unexpected view description: %+v", view)
+	}
+
+	// Without a type every kind is tried. SQLite has no procedures or
+	// functions, so a table name resolves to the table alone.
+	tableResult, err := app.describeObjectToolHandler(ctx, newToolRequest(map[string]interface{}{
+		"object_name": " orders ",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table objectDescriptionResponse
+	decodeToolJSON(t, tableResult, &table)
+	if table.Object.Type != "table" || table.Object.Name != "orders" || len(table.Columns) != 2 {
+		t.Fatalf("unexpected table description: %+v", table)
+	}
+}
+
+func TestSQLiteDescribeObjectRejectsBadInput(t *testing.T) {
+	app := newSQLiteApp(t, "describe-errors")
+	if _, err := app.db.ExecContext(context.Background(), `CREATE TABLE orders (id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		args map[string]interface{}
+		want string
+	}{
+		{"missing name", nil, "invalid or missing 'object_name' parameter"},
+		{"blank name", map[string]interface{}{"object_name": "  "}, "invalid or empty 'object_name' parameter"},
+		{"unsupported type", map[string]interface{}{"object_type": "trigger", "object_name": "orders"}, "unsupported object type: trigger"},
+		{"procedure on SQLite", map[string]interface{}{"object_type": "procedure", "object_name": "orders"}, "SQLite does not support stored procedures"},
+		{"function on SQLite", map[string]interface{}{"object_type": "function", "object_name": "orders"}, "SQLite does not support user-defined functions"},
+		{"missing table", map[string]interface{}{"object_type": "table", "object_name": "nope"}, "table 'nope' not found"},
+		{"missing view", map[string]interface{}{"object_type": "view", "object_name": "orders"}, "view 'orders' not found"},
+		{"missing object", map[string]interface{}{"object_name": "nope"}, "object 'nope' not found"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := app.describeObjectToolHandler(context.Background(), newToolRequest(tc.args))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got result %+v and error %v", tc.want, result, err)
+			}
+		})
+	}
+}
+
+func newSQLiteApp(t *testing.T, id string) *AppServer {
+	t.Helper()
+	app, err := newAppServer(testDatabaseConfig(id, id, sqliteFileDSN(t, id)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.close)
+	return app
+}
+
+func toolResultText(t *testing.T, result *mcp.CallToolResult) string {
+	t.Helper()
+	if len(result.Content) == 0 {
+		t.Fatal("empty tool result")
+	}
+	content, ok := result.Content[0].(mcp.TextContent)
+	if !ok {
+		t.Fatalf("unexpected content type %T", result.Content[0])
+	}
+	return content.Text
+}
+
 func newToolRequest(args map[string]interface{}) mcp.CallToolRequest {
 	if args == nil {
 		args = map[string]interface{}{}
@@ -147,15 +364,9 @@ func newToolRequest(args map[string]interface{}) mcp.CallToolRequest {
 
 func decodeToolJSON(t *testing.T, result *mcp.CallToolResult, target interface{}) {
 	t.Helper()
-	if len(result.Content) == 0 {
-		t.Fatal("empty tool result")
-	}
-	content, ok := result.Content[0].(mcp.TextContent)
-	if !ok {
-		t.Fatalf("unexpected content type %T", result.Content[0])
-	}
-	if err := json.Unmarshal([]byte(content.Text), target); err != nil {
-		t.Fatalf("invalid JSON %q: %v", content.Text, err)
+	text := toolResultText(t, result)
+	if err := json.Unmarshal([]byte(text), target); err != nil {
+		t.Fatalf("invalid JSON %q: %v", text, err)
 	}
 }
 
