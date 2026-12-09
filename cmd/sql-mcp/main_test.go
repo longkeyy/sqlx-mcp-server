@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +27,21 @@ import (
 // leave a management store in the source tree. A developer machine would
 // then take different code paths than a fresh CI checkout.
 func TestMain(m *testing.M) {
+	flag.Parse()
+	wd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Relative profile paths such as -test.cpuprofile=cpu.out resolve against
+	// -test.outputdir, or the working directory when it is unset. Keep them in
+	// the caller's directory rather than the temporary one removed below.
+	if outputDir := flag.Lookup("test.outputdir"); outputDir != nil && outputDir.Value.String() == "" {
+		if err := outputDir.Value.Set(wd); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	dir, err := os.MkdirTemp("", "sql-mcp-cmd-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -35,6 +52,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
+	// Leave the directory first: Windows cannot remove the working directory.
+	_ = os.Chdir(wd)
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -250,32 +269,75 @@ func listedDescriptions(responses map[float64]map[string]any) map[string]string 
 }
 
 // With DATA_DIR unset, run adopts ./data once it holds a management store, so
-// a binary started from its install directory finds its instances. A static
-// --dsn still selects the database that stdio serves.
+// a binary started from its install directory finds its instances. Plain
+// stdio then serves the store's default instance, but a static --dsn still
+// takes precedence over it.
 func TestRunAdoptsLocalDataDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
-	store, err := instances.Open("data")
+	saveDefaultInstance(t, "data", "prod", sqliteDSN(t, "stored-marker"))
+
+	cases := []struct {
+		name   string
+		args   []string
+		marker string
+	}{
+		{"stored default", []string{"stdio"}, "stored-marker"},
+		{"static dsn wins", []string{"stdio", "--dsn", sqliteDSN(t, "static-marker")}, "static-marker"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := runOnce(t, tc.args, nil, stdioRequests(t, "SELECT value FROM marker"))
+			if result.code != exitOK {
+				t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
+			}
+			if !strings.Contains(result.stderr, "Using data directory") {
+				t.Fatalf("expected ./data to be adopted, got %q", result.stderr)
+			}
+			if text := toolText(parseStdioResponses(t, result.stdout), 3); !strings.Contains(text, tc.marker) {
+				t.Fatalf("query returned %q, want the database holding %s", text, tc.marker)
+			}
+		})
+	}
+}
+
+// saveDefaultInstance stores an instance in the management store under
+// dataDir through the management API and makes it the default.
+func saveDefaultInstance(t *testing.T, dataDir, id, dsn string) {
+	t.Helper()
+	store, err := instances.Open(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	requests := []struct {
+		method, path string
+		body         map[string]string
+		want         int
+	}{
+		{http.MethodPost, "/api/instances", map[string]string{"id": id, "dsn": dsn}, http.StatusCreated},
+		{http.MethodPut, "/api/settings/default", map[string]string{"instance": id}, http.StatusOK},
+	}
+	for _, r := range requests {
+		body, err := json.Marshal(r.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(r.method, r.path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		store.Handler().ServeHTTP(res, req)
+		if res.Code != r.want {
+			t.Fatalf("%s %s: status %d, want %d: %s", r.method, r.path, res.Code, r.want, res.Body)
+		}
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
-	}
-
-	result := runOnce(t, []string{"stdio", "--dsn", sqliteDSN(t, "adopted-marker")}, nil, stdioRequests(t, "SELECT value FROM marker"))
-	if result.code != exitOK {
-		t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
-	}
-	if !strings.Contains(result.stderr, "Using data directory") {
-		t.Fatalf("expected ./data to be adopted, got %q", result.stderr)
-	}
-	if text := toolText(parseStdioResponses(t, result.stdout), 3); !strings.Contains(text, "adopted-marker") {
-		t.Fatalf("query did not reach the --dsn database: %q", text)
 	}
 }
 
 // Managed stdio serves one registry instance through the fixed-instance
 // server, so every tool description names the bound database and dialect.
+// This instance comes from the environment; TestRunAdoptsLocalDataDirectory
+// covers one saved in the store.
 func TestRunStdioServesManagedInstance(t *testing.T) {
 	env := map[string]string{"DB_LOCAL_URL": sqliteDSN(t, "managed-marker")}
 	result := runOnce(t, []string{"stdio", "--instance", "local", "--data-dir", t.TempDir()}, env, stdioRequests(t, "SELECT value FROM marker"))
