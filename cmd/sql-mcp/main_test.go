@@ -5,16 +5,58 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/longkeyy/sqlx-mcp-server/internal/instances"
 )
+
+// TestMain runs the package's tests from an empty working directory. With
+// DATA_DIR unset, run adopts ./data when it already holds instances.sqlite,
+// and serve creates ./data, so tests started from cmd/sql-mcp would read and
+// leave a management store in the source tree. A developer machine would
+// then take different code paths than a fresh CI checkout.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	wd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	// Relative profile paths such as -test.cpuprofile=cpu.out resolve against
+	// -test.outputdir, or the working directory when it is unset. Keep them in
+	// the caller's directory rather than the temporary one removed below.
+	if outputDir := flag.Lookup("test.outputdir"); outputDir != nil && outputDir.Value.String() == "" {
+		if err := outputDir.Value.Set(wd); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	dir, err := os.MkdirTemp("", "sql-mcp-cmd-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := os.Chdir(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	// Leave the directory first: Windows cannot remove the working directory.
+	_ = os.Chdir(wd)
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 // runResult captures the three streams of one in-process lifecycle.
 type runResult struct {
@@ -191,11 +233,143 @@ func TestRunStdioWithStaticDSN(t *testing.T) {
 	if !strings.Contains(result.stderr, "stdio") {
 		t.Fatalf("expected a stdio notice on stderr, got %q", result.stderr)
 	}
+	if strings.Contains(result.stderr, "Using data directory") {
+		t.Fatalf("static stdio opened a management store: %q", result.stderr)
+	}
 }
 
 func stringOf(value any) string {
 	text, _ := value.(string)
 	return text
+}
+
+// toolText returns the first text content of the tools/call response with
+// the given id, or "" when it has none.
+func toolText(responses map[float64]map[string]any, id float64) string {
+	call, _ := responses[id]["result"].(map[string]any)
+	content, _ := call["content"].([]any)
+	if len(content) == 0 {
+		return ""
+	}
+	item, _ := content[0].(map[string]any)
+	return stringOf(item["text"])
+}
+
+// listedDescriptions maps tool names to descriptions from the tools/list
+// response that stdioRequests sends with id 2.
+func listedDescriptions(responses map[float64]map[string]any) map[string]string {
+	list, _ := responses[2]["result"].(map[string]any)
+	tools, _ := list["tools"].([]any)
+	descriptions := make(map[string]string, len(tools))
+	for _, tool := range tools {
+		entry, _ := tool.(map[string]any)
+		descriptions[stringOf(entry["name"])] = stringOf(entry["description"])
+	}
+	return descriptions
+}
+
+// With DATA_DIR unset, run adopts ./data once it holds a management store, so
+// a binary started from its install directory finds its instances. Plain
+// stdio then serves the store's default instance, but a static --dsn still
+// takes precedence over it.
+func TestRunAdoptsLocalDataDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	saveDefaultInstance(t, "data", "prod", sqliteDSN(t, "stored-marker"))
+
+	cases := []struct {
+		name   string
+		args   []string
+		marker string
+	}{
+		{"stored default", []string{"stdio"}, "stored-marker"},
+		{"static dsn wins", []string{"stdio", "--dsn", sqliteDSN(t, "static-marker")}, "static-marker"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := runOnce(t, tc.args, nil, stdioRequests(t, "SELECT value FROM marker"))
+			if result.code != exitOK {
+				t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
+			}
+			if !strings.Contains(result.stderr, "Using data directory") {
+				t.Fatalf("expected ./data to be adopted, got %q", result.stderr)
+			}
+			if text := toolText(parseStdioResponses(t, result.stdout), 3); !strings.Contains(text, tc.marker) {
+				t.Fatalf("query returned %q, want the database holding %s", text, tc.marker)
+			}
+		})
+	}
+}
+
+// saveDefaultInstance stores an instance in the management store under
+// dataDir through the management API and makes it the default.
+func saveDefaultInstance(t *testing.T, dataDir, id, dsn string) {
+	t.Helper()
+	store, err := instances.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := []struct {
+		method, path string
+		body         map[string]string
+		want         int
+	}{
+		{http.MethodPost, "/api/instances", map[string]string{"id": id, "dsn": dsn}, http.StatusCreated},
+		{http.MethodPut, "/api/settings/default", map[string]string{"instance": id}, http.StatusOK},
+	}
+	for _, r := range requests {
+		body, err := json.Marshal(r.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(r.method, r.path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		store.Handler().ServeHTTP(res, req)
+		if res.Code != r.want {
+			t.Fatalf("%s %s: status %d, want %d: %s", r.method, r.path, res.Code, r.want, res.Body)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Managed stdio serves one registry instance through the fixed-instance
+// server, so every tool description names the bound database and dialect.
+// This instance comes from the environment; TestRunAdoptsLocalDataDirectory
+// covers one saved in the store.
+func TestRunStdioServesManagedInstance(t *testing.T) {
+	env := map[string]string{"DB_LOCAL_URL": sqliteDSN(t, "managed-marker")}
+	result := runOnce(t, []string{"stdio", "--instance", "local", "--data-dir", t.TempDir()}, env, stdioRequests(t, "SELECT value FROM marker"))
+	if result.code != exitOK {
+		t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
+	}
+
+	responses := parseStdioResponses(t, result.stdout)
+	descriptions := listedDescriptions(responses)
+	const bound = " Current database instance: local; database: main (SQLite)."
+	for _, name := range []string{"query", "execute", "list_objects", "describe_object"} {
+		if !strings.HasSuffix(descriptions[name], bound) {
+			t.Errorf("%s description does not name the bound database: %q", name, descriptions[name])
+		}
+	}
+	if text := toolText(responses, 3); !strings.Contains(text, "managed-marker") {
+		t.Fatalf("query did not reach the managed instance: %q", text)
+	}
+}
+
+func TestRunStdioRejectsUnknownManagedInstance(t *testing.T) {
+	env := map[string]string{"DB_LOCAL_URL": sqliteDSN(t, "unused")}
+	result := runOnce(t, []string{"stdio", "--instance", "missing", "--data-dir", t.TempDir()}, env, nil)
+	if result.code != exitRuntime {
+		t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitRuntime, result.stderr)
+	}
+	if !strings.Contains(result.stderr, `Unknown instance "missing"`) {
+		t.Fatalf("expected an unknown instance error, got %q", result.stderr)
+	}
+	if result.stdout != "" {
+		t.Fatalf("diagnostics must not reach stdout: %q", result.stdout)
+	}
 }
 
 func TestRunStdioIgnoresListener(t *testing.T) {

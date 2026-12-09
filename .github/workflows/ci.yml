@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request cancels its superseded run. Every other run
+  # gets a group of its own: a shared group would keep only the newest pending
+  # run, so commits merged in quick succession could skip testing on main.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    # The main branch ruleset requires a check with this exact name.
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MIN_COVERAGE: 80
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files need gofmt -w:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build without CGO
+        # Release binaries and the Docker image are built with CGO disabled.
+        run: CGO_ENABLED=0 go build ./...
+
+      - name: Test with race detector
+        run: go test -race -coverprofile=coverage.out ./...
+
+      - name: Upload coverage profile
+        # Kept for a week so a failed coverage gate can be inspected with
+        # gh run download <run-id> -n coverage, then go tool cover -func.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Enforce coverage minimum
+        # Counts statements straight from the profile. go tool cover -func
+        # rounds the total to one decimal, which would let 79.96% pass as 80.0%.
+        # A block listed more than once counts once, as in go tool cover.
+        run: |
+          awk -v min="$MIN_COVERAGE" -v summary="$GITHUB_STEP_SUMMARY" '
+            NR > 1 { stmts[$1] = $2; if ($3 > 0) hit[$1] = 1 }
+            END {
+              for (block in stmts) {
+                total += stmts[block]
+                if (block in hit) covered += stmts[block]
+              }
+              if (total == 0) { print "::error::coverage.out has no statements"; exit 1 }
+              line = sprintf("Total statement coverage: %.2f%% (%d of %d statements, minimum %s%%)", covered * 100 / total, covered, total, min)
+              print line
+              print line >> summary
+              if (covered * 100 < min * total) {
+                printf "::error::Total coverage %.2f%% is below %s%%\n", covered * 100 / total, min
+                exit 1
+              }
+            }' coverage.out

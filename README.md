@@ -1,5 +1,7 @@
 # SQL MCP Server
 
+[![CI](https://github.com/longkeyy/sqlx-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/longkeyy/sqlx-mcp-server/actions/workflows/ci.yml)
+
 A Model Context Protocol (MCP) server that exposes SQL databases as MCP tools. It supports MySQL-compatible, PostgreSQL-compatible, SQLite, SQL Server, and ClickHouse databases, with Streamable HTTP, SSE, and stdio transports.
 
 The SQLite driver is `modernc.org/sqlite`, so SQLite builds can run with `CGO_ENABLED=0` for simpler cross-compilation and container builds.
@@ -581,11 +583,17 @@ The project uses a conventional Go binary plus internal package layout:
 
 ## Development
 
-Run tests:
+CI (`.github/workflows/ci.yml`) runs these checks on every pull request and every push to `main`. Run them locally before pushing:
 
 ```bash
-go test ./...
+gofmt -l .                                   # must print nothing
+go vet ./...
+CGO_ENABLED=0 go build ./...                 # release builds disable CGO
+go test -race -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out | tail -1   # CI requires at least 80%, before rounding
 ```
+
+Changes reach `main` only through pull requests. A repository ruleset blocks merging until the CI `test` check passes, and blocks force pushes to `main` and its deletion. No approving review is required, so a single maintainer can merge their own pull requests.
 
 Verify CGO-free SQLite support:
 

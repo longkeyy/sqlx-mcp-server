@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/longkeyy/sqlx-mcp-server/internal/config"
 	_ "modernc.org/sqlite"
 )
 
@@ -44,5 +46,55 @@ func TestNewAppServerRedactsConnectionErrors(t *testing.T) {
 		if strings.Contains(message, fragment) {
 			t.Fatalf("startup error leaks %q: %q", fragment, message)
 		}
+	}
+}
+
+func TestBuildAppServersOpensAndClosesEveryDatabase(t *testing.T) {
+	apps, err := BuildAppServers([]config.DatabaseConfig{
+		testDatabaseConfig("first", "First DB", sqliteFileDSN(t, "first")),
+		testDatabaseConfig("second", "Second DB", sqliteFileDSN(t, "second")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closing is idempotent, so this only matters if the test fails early.
+	t.Cleanup(func() { CloseAppServers(apps) })
+
+	if len(apps) != 2 || apps["first"] == nil || apps["second"] == nil {
+		t.Fatalf("expected apps keyed by ID, got %v", apps)
+	}
+	second, err := GetDefaultApp(apps, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != apps["second"] || second.MCPServer() == nil {
+		t.Fatalf("expected the second app with an MCP server, got %+v", second)
+	}
+	if _, err := GetDefaultApp(apps, "missing"); err == nil || !strings.Contains(err.Error(), `default database "missing" was not initialized`) {
+		t.Fatalf("expected a missing default database error, got %v", err)
+	}
+
+	CloseAppServers(apps)
+	for id, app := range apps {
+		if err := app.db.PingContext(context.Background()); err == nil || !strings.Contains(err.Error(), "database is closed") {
+			t.Fatalf("expected the %s pool to be closed, got %v", id, err)
+		}
+	}
+}
+
+func TestBuildAppServersReturnsNothingWhenOneDatabaseFails(t *testing.T) {
+	apps, err := BuildAppServers([]config.DatabaseConfig{
+		testDatabaseConfig("good", "Good DB", sqliteFileDSN(t, "good")),
+		testDatabaseConfig("bad", "Bad DB", "mysql://alice:s3cr3t%zz@db.internal/app"),
+	})
+	if err == nil {
+		CloseAppServers(apps)
+		t.Fatal("expected the bad database to fail")
+	}
+	if apps != nil {
+		t.Fatalf("expected no apps after a failure, got %v", apps)
+	}
+	if !strings.Contains(err.Error(), `database "bad"`) {
+		t.Fatalf("expected the error to name the bad database, got %q", err)
 	}
 }
