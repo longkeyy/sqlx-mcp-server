@@ -590,7 +590,7 @@ gofmt -l .                                   # must print nothing
 go vet ./...
 CGO_ENABLED=0 go build ./...                 # release builds disable CGO
 go test -race -coverprofile=coverage.out ./...
-go tool cover -func=coverage.out | tail -1   # total must stay at or above 80%
+go tool cover -func=coverage.out | tail -1   # CI requires at least 80%, before rounding
 ```
 
 Changes reach `main` only through pull requests. A repository ruleset blocks merging until the CI `test` check passes, and blocks force pushes to `main` and its deletion. No approving review is required, so a single maintainer can merge their own pull requests.

@@ -66,10 +66,23 @@ jobs:
           retention-days: 7
 
       - name: Enforce coverage minimum
+        # Counts statements straight from the profile. go tool cover -func
+        # rounds the total to one decimal, which would let 79.96% pass as 80.0%.
+        # A block listed more than once counts once, as in go tool cover.
         run: |
-          total="$(go tool cover -func=coverage.out | awk '/^total:/ { sub(/%/, "", $NF); print $NF }')"
-          echo "Total statement coverage: ${total}% (minimum ${MIN_COVERAGE}%)" | tee -a "$GITHUB_STEP_SUMMARY"
-          if ! awk -v total="$total" -v min="$MIN_COVERAGE" 'BEGIN { exit !(total + 0 >= min + 0) }'; then
-            echo "::error::Total coverage ${total}% is below ${MIN_COVERAGE}%"
-            exit 1
-          fi
+          awk -v min="$MIN_COVERAGE" -v summary="$GITHUB_STEP_SUMMARY" '
+            NR > 1 { stmts[$1] = $2; if ($3 > 0) hit[$1] = 1 }
+            END {
+              for (block in stmts) {
+                total += stmts[block]
+                if (block in hit) covered += stmts[block]
+              }
+              if (total == 0) { print "::error::coverage.out has no statements"; exit 1 }
+              line = sprintf("Total statement coverage: %.2f%% (%d of %d statements, minimum %s%%)", covered * 100 / total, covered, total, min)
+              print line
+              print line >> summary
+              if (covered * 100 < min * total) {
+                printf "::error::Total coverage %.2f%% is below %s%%\n", covered * 100 / total, min
+                exit 1
+              }
+            }' coverage.out
