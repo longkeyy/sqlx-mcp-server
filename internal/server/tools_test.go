@@ -139,10 +139,14 @@ func TestSQLiteToolHandlersUseInstanceConnection(t *testing.T) {
 func TestSQLiteExecuteToolReportsAffectedRows(t *testing.T) {
 	ctx := context.Background()
 	app := newSQLiteApp(t, "execute")
+	// Serve every step from one connection, as a long-running server does.
+	// SQLite keeps the row count of the last INSERT, UPDATE or DELETE on the
+	// connection, so a fresh connection per step would hide a stale count.
+	app.db.SetMaxIdleConns(1)
+	app.db.SetMaxOpenConns(1)
 
-	// Run in order: each statement depends on the one before it. SQLite keeps
-	// the row count of the last INSERT, UPDATE or DELETE on the connection, so
-	// a statement that changes no rows must not repeat the count before it.
+	// Run in order: each statement depends on the one before it. A statement
+	// that changes no rows must not repeat the count before it.
 	steps := []struct {
 		sql  string
 		want string
