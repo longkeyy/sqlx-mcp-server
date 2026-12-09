@@ -190,7 +190,8 @@ func execStatement(ctx context.Context, db *sql.DB, sqlStmt string) (int64, erro
 // connection. A statement that changes no rows, such as CREATE INDEX, leaves
 // it in place, so the count would repeat an earlier statement's rows.
 // total_changes() only moves when rows change, so comparing it around the
-// statement on the same connection shows whether the count is this one's.
+// statement on the same connection shows whether the count comes from this
+// call.
 func execSQLiteStatement(ctx context.Context, db *sql.DB, sqlStmt string) (int64, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -209,7 +210,11 @@ func execSQLiteStatement(ctx context.Context, db *sql.DB, sqlStmt string) (int64
 	// The statement has run by now, so failing to read the total reports
 	// success without a count rather than an error.
 	after, err := sqliteTotalChanges(ctx, conn)
-	if err != nil || after == before {
+	if err != nil {
+		log.Printf("Execute: cannot read total_changes() after the statement: %v\n", err)
+		return 0, nil
+	}
+	if after == before {
 		return 0, nil
 	}
 	rowsAffected, _ := result.RowsAffected()
