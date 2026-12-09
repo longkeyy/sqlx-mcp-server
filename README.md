@@ -391,6 +391,9 @@ Arguments:
 ### `execute`
 
 Executes write or DDL SQL, including `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, and `DROP`.
+Returns `Operation successful.`, followed by `Rows affected: N` when the
+database reports rows changed. On SQLite, statements that change no rows, such
+as `CREATE INDEX`, never report a count.
 
 Arguments:
 

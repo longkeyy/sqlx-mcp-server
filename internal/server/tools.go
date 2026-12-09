@@ -158,18 +158,68 @@ func (a *AppServer) executeToolHandler(ctx context.Context, request mcp.CallTool
 		return nil, errors.New("invalid or missing 'sql' parameter")
 	}
 
-	result, err := a.db.ExecContext(ctx, sqlStmt)
+	exec := execStatement
+	if a.driver == dsn.DriverSQLite {
+		exec = execSQLiteStatement
+	}
+	rowsAffected, err := exec(ctx, a.db, sqlStmt)
 	if err != nil {
 		log.Printf("Execute error: %v\n", err)
 		return nil, fmt.Errorf("execution failed: %v", err)
 	}
-
-	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected > 0 {
 		return mcp.NewToolResultText(fmt.Sprintf("Operation successful. Rows affected: %d", rowsAffected)), nil
 	}
 
 	return mcp.NewToolResultText("Operation successful."), nil
+}
+
+// execStatement runs sqlStmt and returns the row count the driver reports, or
+// 0 when it reports none.
+func execStatement(ctx context.Context, db *sql.DB, sqlStmt string) (int64, error) {
+	result, err := db.ExecContext(ctx, sqlStmt)
+	if err != nil {
+		return 0, err
+	}
+	rowsAffected, _ := result.RowsAffected()
+	return rowsAffected, nil
+}
+
+// execSQLiteStatement is execStatement for SQLite, whose row count is
+// sqlite3_changes(): the count of the last INSERT, UPDATE or DELETE on the
+// connection. A statement that changes no rows, such as CREATE INDEX, leaves
+// it in place, so the count would repeat an earlier statement's rows.
+// total_changes() only moves when rows change, so comparing it around the
+// statement on the same connection shows whether the count is this one's.
+func execSQLiteStatement(ctx context.Context, db *sql.DB, sqlStmt string) (int64, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+
+	before, err := sqliteTotalChanges(ctx, conn)
+	if err != nil {
+		return 0, err
+	}
+	result, err := conn.ExecContext(ctx, sqlStmt)
+	if err != nil {
+		return 0, err
+	}
+	// The statement has run by now, so failing to read the total reports
+	// success without a count rather than an error.
+	after, err := sqliteTotalChanges(ctx, conn)
+	if err != nil || after == before {
+		return 0, nil
+	}
+	rowsAffected, _ := result.RowsAffected()
+	return rowsAffected, nil
+}
+
+func sqliteTotalChanges(ctx context.Context, conn *sql.Conn) (int64, error) {
+	var total int64
+	err := conn.QueryRowContext(ctx, "SELECT total_changes()").Scan(&total)
+	return total, err
 }
 
 func (a *AppServer) listObjectsToolHandler(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
