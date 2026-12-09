@@ -139,16 +139,26 @@ func TestSQLiteToolHandlersUseInstanceConnection(t *testing.T) {
 func TestSQLiteExecuteToolReportsAffectedRows(t *testing.T) {
 	ctx := context.Background()
 	app := newSQLiteApp(t, "execute")
+	// Serve every step from one connection, as a long-running server does.
+	// SQLite keeps the row count of the last INSERT, UPDATE or DELETE on the
+	// connection, so a fresh connection per step would hide a stale count.
+	app.db.SetMaxIdleConns(1)
+	app.db.SetMaxOpenConns(1)
 
-	// Run in order: each statement depends on the one before it.
+	// Run in order: each statement depends on the one before it. A statement
+	// that changes no rows must not repeat the count before it.
 	steps := []struct {
 		sql  string
 		want string
 	}{
 		{"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)", "Operation successful."},
 		{"INSERT INTO items (name) VALUES ('a'), ('b')", "Operation successful. Rows affected: 2"},
+		{"CREATE INDEX items_name ON items (name)", "Operation successful."},
+		{"SELECT name FROM items", "Operation successful."},
 		{"UPDATE items SET name = 'c' WHERE id = -1", "Operation successful."},
 		{"DELETE FROM items WHERE id = 1", "Operation successful. Rows affected: 1"},
+		{"CREATE TABLE more (id INTEGER); INSERT INTO more VALUES (1), (2), (3)", "Operation successful. Rows affected: 3"},
+		{"DROP TABLE more", "Operation successful."},
 	}
 	for _, step := range steps {
 		result, err := app.executeToolHandler(ctx, newToolRequest(map[string]interface{}{"sql": step.sql}))
@@ -200,6 +210,39 @@ func TestSQLiteExecuteToolRejectsBadInput(t *testing.T) {
 				t.Fatalf("expected error containing %q, got result %+v and error %v", tc.want, result, err)
 			}
 		})
+	}
+}
+
+// Drivers other than SQLite take execStatement; SQLite stands in for them here.
+func TestExecStatementReturnsDriverRowCount(t *testing.T) {
+	ctx := context.Background()
+	app := newSQLiteApp(t, "exec-generic")
+	if _, err := execStatement(ctx, app.db, "CREATE TABLE items (id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := execStatement(ctx, app.db, "INSERT INTO items VALUES (1), (2)"); err != nil || got != 2 {
+		t.Fatalf("got %d rows and error %v, want 2 rows", got, err)
+	}
+	if _, err := execStatement(ctx, app.db, "INSERT INTO missing_table VALUES (1)"); err == nil {
+		t.Fatal("expected an error for a missing table")
+	}
+}
+
+func TestSQLiteExecuteToolSkipsCanceledRequests(t *testing.T) {
+	app := newSQLiteApp(t, "execute-canceled")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result, err := app.executeToolHandler(ctx, newToolRequest(map[string]interface{}{"sql": "CREATE TABLE never (id INTEGER)"}))
+	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("expected a canceled error, got result %+v and error %v", result, err)
+	}
+	var tables int
+	if err := app.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'never'`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 0 {
+		t.Fatal("a canceled request created the table")
 	}
 }
 
