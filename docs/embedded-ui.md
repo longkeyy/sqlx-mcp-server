@@ -12,7 +12,7 @@ Choose a database type to use its default port, then enter host, credentials and
 
 Existing connections are never fetched with credentials. Editing keeps the entire connection unchanged unless Replace Connection is enabled. Replacement supplies a complete new connection; a blank password is an empty new password, not reuse of the old password.
 
-Unit tests: `cd web && npm test` runs every `src/*.test.mjs` with the Node test runner, in CI as well. Dedicated browser contract: `web/tests/connection.spec.mjs` (Playwright, BASE_URL pointing at the embedded UI, and ADMIN_TOKEN set to the server's admin token for the real-backend case); it is not part of CI.
+Unit tests: `cd web && npm test` runs every `src/*.test.mjs` with the Node test runner, in CI as well. Browser contracts: `web/tests/connection.spec.mjs` and `web/tests/tokens.spec.mjs` (Playwright, BASE_URL pointing at the embedded UI, and ADMIN_TOKEN set to the server's admin token for the real-backend case); they are not part of CI.
 
 Connection fields now update the plaintext DSN immediately; edits to the DSN reverse-fill fields. Partial invalid text stays visible and disables save/test until corrected. Common parameter tags are mutually exclusive per key; “default” removes that key, retaining unrelated parameters. Parameters use `&` between `key=value` pairs and percent encoding within values, not spaces or commas as separators. Suggested usernames/database names are editable common suggestions, never a promise about server configuration; passwords are never suggested.
 
