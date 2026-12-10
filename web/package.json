@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "build": "vite build"
+    "build": "vite build",
+    "test": "ls src/*.test.mjs > /dev/null && node --test src/*.test.mjs"
   },
   "dependencies": {
     "antd": "5.27.6",

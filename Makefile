@@ -16,6 +16,7 @@ release: frontend
 	    -o $(DIST_DIR)/sql-mcp-$$os-$$arch$$suffix ./cmd/sql-mcp; \
 	done
 test: frontend
+	cd web && npm test
 	go test ./...
 tidy:
 	go mod tidy

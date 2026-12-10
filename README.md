@@ -598,7 +598,19 @@ go test -race -coverprofile=coverage.out ./...
 go tool cover -func=coverage.out | tail -1   # CI requires at least 80%, before rounding
 ```
 
-Changes reach `main` only through pull requests. A repository ruleset blocks merging until the CI `test` check passes, and blocks force pushes to `main` and its deletion. No approving review is required, so a single maintainer can merge their own pull requests.
+The `web` job checks the management UI with Node 24:
+
+```bash
+cd web
+npm ci
+npm test                                     # unit tests in src/*.test.mjs; fails if there are none
+npm run build                                # rewrites internal/webui/assets
+git status --porcelain -- ../internal/webui/assets   # must print nothing
+```
+
+The binary embeds `internal/webui/assets`, so commit the rebuilt bundle together with any change under `web/`.
+
+Changes reach `main` only through pull requests. A repository ruleset blocks merging until the CI `test` and `web` checks pass, and blocks force pushes to `main` and its deletion. No approving review is required, so a single maintainer can merge their own pull requests.
 
 Verify CGO-free SQLite support:
 
