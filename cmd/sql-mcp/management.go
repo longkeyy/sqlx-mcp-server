@@ -81,11 +81,17 @@ func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
 
 // newManagedRouter builds the MCP router over the instance manager. Every tool
 // call is authorized against the token store, using the credential that the
-// HTTP middleware put in the request context.
+// HTTP middleware put in the request context. SSE streams opened under
+// /t/<token> announce their message endpoint under the same prefix.
 func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routing.Router, error) {
-	return routing.New(manager, routing.WithAuthorizer(func(ctx context.Context, tool string) error {
-		return auth.Authorize(tokens.TokenFromContext(ctx), tool)
-	}))
+	return routing.New(manager,
+		routing.WithAuthorizer(func(ctx context.Context, tool string) error {
+			return auth.Authorize(tokens.TokenFromContext(ctx), tool)
+		}),
+		routing.WithBasePath(func(r *http.Request) string {
+			return tokens.PathPrefix(r.Context())
+		}),
+	)
 }
 
 // newManagedHandler assembles every route `serve` exposes. It also returns the
@@ -94,8 +100,9 @@ func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routin
 //
 // /healthz and the UI files need no credentials: liveness probes must work,
 // and neither exposes data. Every /api route, including the 404 for unknown
-// ones, needs the admin token. The MCP routes need an MCP token. Neither kind
-// of token opens the other's routes.
+// ones, needs the admin token. The MCP routes need an MCP token, in the
+// Authorization header, in ?token= or in the path: /t/<token>/ followed by an
+// MCP route. Neither kind of token opens the other's routes.
 func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router *routing.Router, guard *adminauth.Guard) (http.Handler, func()) {
 	api := http.NewServeMux()
 	api.Handle("/api/tokens", auth.Handler())
@@ -123,6 +130,9 @@ func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router 
 	for _, path := range []string{"/mcp", "/sse", "/message", "/db/"} {
 		mux.Handle(path, protected)
 	}
+	// Behind the token in the path comes the router alone, so /t/<token>/
+	// opens no /api route and no UI file.
+	mux.Handle("/t/", auth.PathMiddleware(router))
 	mux.Handle("/", webui.Handler())
 	streams := newStreamShutdown()
 	return streams.wrap(mux), streams.end
