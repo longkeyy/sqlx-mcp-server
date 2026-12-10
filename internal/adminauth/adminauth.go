@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -78,7 +79,7 @@ type Guard struct {
 // too short or unreadable, or a file that cannot be created.
 func Load(configured, dataDir string) (*Guard, error) {
 	if token := strings.TrimSpace(configured); token != "" {
-		if err := checkLength(token); err != nil {
+		if err := checkToken(token); err != nil {
 			return nil, fmt.Errorf("admin token: %w", err)
 		}
 		return newGuard(token, FromConfig, ""), nil
@@ -96,10 +97,10 @@ func Load(configured, dataDir string) (*Guard, error) {
 		return nil, err
 	}
 
-	token, err = createTokenFile(path)
+	token, err = createFile(path)
 	if errors.Is(err, fs.ErrExist) {
 		// Another process created the file between the read and the create.
-		if token, err = readTokenFile(path); err != nil {
+		if token, err = readNewTokenFile(path); err != nil {
 			return nil, err
 		}
 		return newGuard(token, FromFile, path), nil
@@ -110,11 +111,11 @@ func Load(configured, dataDir string) (*Guard, error) {
 	return newGuard(token, Generated, path), nil
 }
 
-// CheckToken reports whether token, ignoring surrounding whitespace, is long
-// enough to be the admin token. Configuration uses it to refuse a short token
-// before anything starts.
+// CheckToken reports whether token, ignoring surrounding whitespace, can be
+// the admin token: at least MinTokenLength characters, all visible ASCII.
+// Configuration uses it to refuse a token before anything starts.
 func CheckToken(token string) error {
-	return checkLength(strings.TrimSpace(token))
+	return checkToken(strings.TrimSpace(token))
 }
 
 // Source reports where the token came from.
@@ -163,35 +164,72 @@ func newGuard(token string, source Source, path string) *Guard {
 	return &Guard{digest: sha256.Sum256([]byte(token)), source: source, path: path}
 }
 
-func checkLength(token string) error {
+// errInvalidToken marks a token that breaks the rules in checkToken.
+var errInvalidToken = errors.New("invalid admin token")
+
+// checkToken applies the token rules. Browsers send header values as Latin-1
+// bytes and refuse other characters, so a token outside visible ASCII could
+// never be used from the UI; with ASCII only, the length counts characters.
+func checkToken(token string) error {
 	if len(token) < MinTokenLength {
-		return fmt.Errorf("the token must be at least %d characters", MinTokenLength)
+		return fmt.Errorf("%w: the token must be at least %d characters", errInvalidToken, MinTokenLength)
+	}
+	for i := 0; i < len(token); i++ {
+		if token[i] < '!' || token[i] > '~' {
+			return fmt.Errorf("%w: the token may contain only visible ASCII characters, without spaces", errInvalidToken)
+		}
 	}
 	return nil
 }
 
 // readTokenFile returns the token in path. A missing file is reported with an
-// error that matches fs.ErrNotExist so the caller can generate one.
+// error that matches fs.ErrNotExist so the caller can generate one. Group and
+// other permissions on the file are removed; its mode is never widened.
 func readTokenFile(path string) (string, error) {
+	// Check the type first: reading a FIFO would block until a writer appears.
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("admin token: read %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("admin token: %s is not a regular file", path)
+	}
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("admin token: read %s: %w", path, err)
 	}
 	token := strings.TrimSpace(string(content))
-	if err := checkLength(token); err != nil {
+	if err := checkToken(token); err != nil {
 		return "", fmt.Errorf("admin token: %s: %w; fix the file or delete it to generate a new token", path, err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", fmt.Errorf("admin token: inspect %s: %w", path, err)
-	}
-	if info.Mode().Perm() != filePerm {
-		if err := os.Chmod(path, filePerm); err != nil {
-			return "", fmt.Errorf("admin token: restrict %s to mode 0600: %w", path, err)
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		if err := os.Chmod(path, perm&^0o077); err != nil {
+			return "", fmt.Errorf("admin token: %s can be read by other users and its mode cannot be restricted: %w", path, err)
 		}
 	}
 	return token, nil
 }
+
+// newFileWait bounds how long Load waits for another process to finish
+// writing a token file it has just created.
+var newFileWait = time.Second
+
+// readNewTokenFile reads a token file that another process has just created
+// and may still be writing.
+func readNewTokenFile(path string) (string, error) {
+	deadline := time.Now().Add(newFileWait)
+	for {
+		token, err := readTokenFile(path)
+		if err == nil || !errors.Is(err, errInvalidToken) || time.Now().After(deadline) {
+			return token, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// createFile is createTokenFile; tests replace it to simulate another process
+// creating the file at the same time.
+var createFile = createTokenFile
 
 // createTokenFile writes a new random token to path, which must not exist yet.
 // If path already exists the error matches fs.ErrExist.

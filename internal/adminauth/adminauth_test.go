@@ -3,12 +3,16 @@ package adminauth
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // configuredToken returns a random token long enough to be accepted.
@@ -68,6 +72,41 @@ func TestCheckTokenAppliesTheLengthRule(t *testing.T) {
 	}
 	if err := CheckToken(" " + strings.Repeat("x", MinTokenLength) + "\n"); err != nil {
 		t.Fatalf("a token of exactly %d characters was rejected: %v", MinTokenLength, err)
+	}
+}
+
+// Browsers send header values as Latin-1 bytes and refuse other characters,
+// so a token outside visible ASCII could never sign in to the UI. Counting
+// ASCII also makes the length rule count characters, not bytes.
+func TestCheckTokenAcceptsOnlyVisibleASCII(t *testing.T) {
+	long := strings.Repeat("x", MinTokenLength)
+	for name, token := range map[string]string{
+		"multibyte":        "密码密码密码", // 18 bytes, 6 characters
+		"latin-1":          "pässwörd-sehr-lang-12",
+		"zero-width space": long + "\u200b",
+		"inner space":      "inner space-" + long,
+		"inner tab":        "inner\ttab-" + long,
+		"control":          long + "\x7f",
+	} {
+		if err := CheckToken(token); err == nil {
+			t.Errorf("CheckToken accepted a token with a %s", name)
+		}
+	}
+	if err := CheckToken("!~" + long); err != nil {
+		t.Fatalf("a visible ASCII token was rejected: %v", err)
+	}
+}
+
+func TestLoadRejectsTokensOutsideVisibleASCII(t *testing.T) {
+	token := "pässwörd-sehr-lang-12"
+	if _, err := Load(token, t.TempDir()); err == nil {
+		t.Fatal("Load accepted a configured token outside visible ASCII")
+	}
+	dir := t.TempDir()
+	writeTokenFile(t, dir, token+"\n", 0o600)
+	_, err := Load("", dir)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, FileName)) {
+		t.Fatalf("Load with a token file outside visible ASCII: %v; want an error naming the file", err)
 	}
 }
 
@@ -191,6 +230,112 @@ func TestLoadTightensTokenFilePermissions(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("token file mode = %v, want 0600", perm)
+	}
+}
+
+// Only group and other permissions are removed: a stricter mode is kept, and
+// a file that is already private is not touched.
+func TestLoadNeverWidensTheTokenFileMode(t *testing.T) {
+	for _, tc := range []struct{ mode, want os.FileMode }{
+		{0o400, 0o400},
+		{0o600, 0o600},
+		{0o444, 0o400},
+		{0o640, 0o600},
+		{0o664, 0o600},
+	} {
+		dir := t.TempDir()
+		writeTokenFile(t, dir, "file-"+rand.Text(), tc.mode)
+		if _, err := Load("", dir); err != nil {
+			t.Fatalf("mode %v: Load: %v", tc.mode, err)
+		}
+		info, err := os.Stat(filepath.Join(dir, FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != tc.want {
+			t.Fatalf("mode %v became %v, want %v", tc.mode, perm, tc.want)
+		}
+	}
+}
+
+func TestCreateTokenFileNeverReplacesAFile(t *testing.T) {
+	dir := t.TempDir()
+	existing := "other-" + rand.Text()
+	writeTokenFile(t, dir, existing+"\n", 0o600)
+	path := filepath.Join(dir, FileName)
+	if _, err := createTokenFile(path); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("createTokenFile over an existing file: %v; want fs.ErrExist", err)
+	}
+	if got := readToken(t, path); got != existing {
+		t.Fatalf("the existing token file was replaced with %q", got)
+	}
+}
+
+// raceCreate makes the next token file creation find a file that another
+// server created first, by running before on the path just before it.
+func raceCreate(t *testing.T, before func(path string)) {
+	t.Helper()
+	create := createFile
+	t.Cleanup(func() { createFile = create })
+	createFile = func(path string) (string, error) {
+		before(path)
+		return create(path)
+	}
+}
+
+func TestLoadUsesATokenFileAnotherServerCreatedFirst(t *testing.T) {
+	dir := t.TempDir()
+	other := "other-server-" + rand.Text()
+	raceCreate(t, func(string) { writeTokenFile(t, dir, other+"\n", 0o600) })
+
+	guard, err := Load("", dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if guard.Source() != FromFile || !guard.Valid(other) {
+		t.Fatalf("source = %v; want the other server's token from the file", guard.Source())
+	}
+	if got := readToken(t, filepath.Join(dir, FileName)); got != other {
+		t.Fatalf("the other server's token file was replaced with %q", got)
+	}
+}
+
+func TestLoadWaitsForATokenFileAnotherServerIsWriting(t *testing.T) {
+	dir := t.TempDir()
+	other := "other-server-" + rand.Text()
+	var writer sync.WaitGroup
+	t.Cleanup(writer.Wait)
+	raceCreate(t, func(path string) {
+		// The other server has created the file but not written it yet.
+		writeTokenFile(t, dir, "", 0o600)
+		writer.Go(func() {
+			time.Sleep(50 * time.Millisecond)
+			_ = os.WriteFile(path, []byte(other+"\n"), 0o600)
+		})
+	})
+
+	guard, err := Load("", dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !guard.Valid(other) {
+		t.Fatal("Load did not wait for the other server's token")
+	}
+}
+
+func TestLoadStopsWaitingForATokenFileThatStaysEmpty(t *testing.T) {
+	wait := newFileWait
+	t.Cleanup(func() { newFileWait = wait })
+	newFileWait = 100 * time.Millisecond
+
+	dir := t.TempDir()
+	raceCreate(t, func(string) { writeTokenFile(t, dir, "", 0o600) })
+	start := time.Now()
+	if _, err := Load("", dir); err == nil {
+		t.Fatal("Load accepted a token file that stayed empty")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Load waited %v for an empty token file", elapsed)
 	}
 }
 
