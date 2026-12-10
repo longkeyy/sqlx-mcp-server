@@ -46,13 +46,26 @@ func TestTokenLimitedToInstancesReachesOnlyThose(t *testing.T) {
 		t.Fatalf("scope = all %v, %q; want app and sales", rec.AllInstances, rec.Instances)
 	}
 
-	// "" names no instance: list_instances targets none.
-	for _, instance := range []string{"app", "sales", ""} {
+	for _, instance := range []string{"app", "sales"} {
 		for _, tool := range []string{"query", "execute"} {
 			if err := manager.Authorize(secret, instance, tool); err != nil {
 				t.Errorf("Authorize(%q, %s) = %v, want nil", instance, tool, err)
 			}
 		}
+	}
+	// Discovery targets no instance and lists only what the token reaches. Any
+	// other call names one: a missing name must not stand for "any".
+	if err := manager.Authorize(secret, "", "list_instances"); err != nil {
+		t.Errorf("Authorize(\"\", list_instances) = %v, want nil", err)
+	}
+	for _, tool := range []string{"query", "execute", "list_objects", "describe_object", "LIST_INSTANCES", ""} {
+		if err := manager.Authorize(secret, "", tool); !errors.Is(err, ErrForbidden) {
+			t.Errorf("Authorize(\"\", %q) = %v, want ErrForbidden", tool, err)
+		}
+	}
+	// Naming an instance does not turn the call into discovery.
+	if err := manager.Authorize(secret, "reporting", "list_instances"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("Authorize(reporting, list_instances) = %v, want ErrForbidden", err)
 	}
 	// IDs match exactly, as the registry resolves them.
 	for _, instance := range []string{"reporting", "ghost", "APP"} {

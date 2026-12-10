@@ -20,6 +20,10 @@ const (
 	// the real SQL privilege boundary.
 	executeTool = "execute"
 
+	// discoveryTool is the one tool that targets no instance: it lists the
+	// instances a credential reaches. It is the name the routing layer gives it.
+	discoveryTool = "list_instances"
+
 	maxNameRunes = 128
 )
 
@@ -117,10 +121,14 @@ func Open(dataDir, legacyToken string, options ...Option) (*Manager, error) {
 }
 
 // Authorize checks the current validity of token and whether it may call tool
-// on instance. instance is "" for a tool that targets no instance. It consults
-// the store on every call, so revocations take effect for already-established
-// sessions. Instance IDs match exactly. It returns nil, or an error wrapping
-// ErrUnauthorized, ErrForbidden, ErrClosed or a storage failure (fail closed).
+// on instance. Only list_instances names no instance, with ""; it lists what
+// the token reaches, so it needs no scope check. Any other call must name an
+// instance the token reaches: an empty one is refused rather than taken for
+// "any", so a caller that fails to pass an instance cannot widen a limited
+// token. It consults the store on every call, so revocations take effect for
+// already-established sessions. Instance IDs match exactly. It returns nil, or
+// an error wrapping ErrUnauthorized, ErrForbidden, ErrClosed or a storage
+// failure (fail closed).
 func (m *Manager) Authorize(token, instance, tool string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), queryBudget)
 	defer cancel()
@@ -128,7 +136,8 @@ func (m *Manager) Authorize(token, instance, tool string) error {
 	if err != nil {
 		return err
 	}
-	if instance != "" && !p.scope.Allows(instance) {
+	discovery := instance == "" && tool == discoveryTool
+	if !discovery && !p.scope.Allows(instance) {
 		return fmt.Errorf("%w: token may not use instance %q", ErrForbidden, instance)
 	}
 	if isExecuteTool(tool) && !p.allowExecute {

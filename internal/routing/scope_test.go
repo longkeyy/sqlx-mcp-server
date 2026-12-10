@@ -97,9 +97,11 @@ func TestScopeFailureFailsTheWholeListing(t *testing.T) {
 	registry.put("alpha", markerFixture(t, "alpha"))
 	h := newHarness(t, registry, WithScope(failingScope))
 
+	// Like the fixed endpoints, the listing says that the scope could not be
+	// read and keeps the storage failure to itself.
 	text := toolErrorText(h.client(t, "/mcp", nil).mustFail(t, toolListInstances, map[string]any{}))
-	if !strings.Contains(text, "token store down") || strings.Contains(text, "alpha") {
-		t.Fatalf("listing error = %q, want the failure and no instance", text)
+	if !strings.Contains(text, "failed to list instances") || strings.Contains(text, "token store down") || strings.Contains(text, "alpha") {
+		t.Fatalf("listing error = %q, want a fixed message, no storage details and no instance", text)
 	}
 }
 

@@ -220,7 +220,9 @@ func (r *Router) listInstancesHandler(ctx context.Context, _ mcp.CallToolRequest
 	}
 	reachable, err := r.reachable(ctx)
 	if err != nil {
-		return toolError("failed to list instances: %v", err), nil
+		// Like the fixed endpoints, say that the scope could not be read and
+		// keep the cause, which may name the token store, to ourselves.
+		return toolError("failed to list instances: cannot check which instances this token reaches"), nil
 	}
 	configs, err := r.registry.List(ctx)
 	if err != nil {
