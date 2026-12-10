@@ -54,10 +54,14 @@ list; the API takes them as `instances` in `POST /api/tokens`. The token list
 tags what each token reaches. A limited token's `list_instances` shows its
 instances alone, its calls on other instances fail as for a missing instance,
 and the fixed routes of other instances answer 404. Deleting an instance
-removes it from every token, and an instance added later under the same ID is
-not theirs; **No instances** marks a token whose instances were all deleted.
-Grants to environment instances survive the variable's removal and apply again
-when it comes back, unless an instance was created under that ID meanwhile.
+removes it from every token, and an instance added later in the UI or the API
+under the same ID is not theirs; **No instances** marks a token whose instances
+were all deleted. Nothing clears the grants to environment instances: they
+survive the variable's removal and apply again when it comes back, unless an
+instance was created under that ID meanwhile. A variable that comes back
+pointing at another database is reached by those tokens, so revoke them first,
+and an environment instance hides a stored one with the same ID, which makes
+tokens limited to that ID reach the environment's database.
 
 Execute-disabled tokens cannot call `execute`; database account privileges
 remain the real read/write boundary. Revocation applies to later calls on existing sessions, including SSE.

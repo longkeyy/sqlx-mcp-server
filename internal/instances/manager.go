@@ -172,14 +172,17 @@ func ensureStoreFile(path string) error {
 // the change is made only if forget succeeds, and before anyone can see it.
 //
 // The token store uses it to drop the grants it holds for the ID: a deleted
-// instance leaves no grant behind, and a new instance starts with none, even
-// one that reuses the ID of an instance that is gone, or of an instance from
-// the environment that is no longer configured. Grants that outlive their
-// instance some other way, such as a token created while its instance was
-// being deleted, are dropped when the ID is next used.
+// instance leaves no grant behind, and a new stored instance starts with
+// none, even one that reuses the ID of an instance that is gone, or of an
+// instance from the environment that is no longer configured. A token being
+// created for the ID at the same moment is refused by the token store, so no
+// grant slips in between.
 //
 // Instances from the environment are never created or deleted here, so
-// forget is not called for them.
+// forget is not called for them. Their grants stay when the variable is
+// removed or points at another database, and an environment instance hides a
+// stored one with the same ID without clearing anything: tokens limited to
+// that ID reach the database the environment names.
 func (m *Manager) SetForget(forget func(ctx context.Context, id string) error) {
 	m.forget = forget
 }

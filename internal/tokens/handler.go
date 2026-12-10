@@ -24,12 +24,14 @@ const (
 //	POST   /api/tokens      -> 201 {id,name,allow_execute,all_instances,instances,created_at,token}
 //	DELETE /api/tokens/{id} -> 204
 //
-// POST takes {name, allow_execute, instances}. Without instances, or with
-// null, the token reaches every instance, including ones added later
-// (all_instances true, instances []). With a list of instance IDs it reaches
-// only those; they must exist. The plaintext token appears only in the POST
-// response. Errors are JSON
-// objects {"error":"..."}. Unsafe requests from cross-origin browsers are
+// POST takes {name, allow_execute, instances}; any other field is refused
+// with 400, so a misspelled "instances" cannot widen a token. Without
+// instances, or with null, the token reaches every instance, including ones
+// added later (all_instances true, instances []). With a list of instance IDs
+// it reaches only those; they must exist. If one of them is deleted or
+// created again while the token is created, POST answers 409 and stores
+// nothing. The plaintext token appears only in the POST response. Errors are
+// JSON objects {"error":"..."}. Unsafe requests from cross-origin browsers are
 // rejected with 403; direct clients without Origin/Sec-Fetch-Site are allowed.
 // The API has no login of its own: serve mounts it behind the admin token
 // check (internal/adminauth).

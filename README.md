@@ -356,6 +356,17 @@ curl -H "Authorization: Bearer $(cat data/admin-token)" -H "Content-Type: applic
   -d '{"name":"reports","instances":["reporting"]}' http://127.0.0.1:8088/api/tokens
 ```
 
+`POST /api/tokens` takes `name`, `allow_execute` and `instances`. Leave
+`instances` out, or send `null`, for a token that reaches every instance. A list
+must name instances that exist and must not be empty or hold a blank ID, or the
+request fails with 400. Any other field fails with 400 as well, so a misspelled
+`instances` cannot become a token for every instance; earlier versions ignored
+fields they did not know, so drop any extra ones your scripts send. If a listed
+instance is deleted or created again while the token is being created, the
+request answers 409 and stores nothing; send it again. `GET /api/tokens` and the
+response to `POST` show what a token reaches in `all_instances` (true for every
+instance) and `instances` (the IDs; empty when `all_instances` is true).
+
 A limited token reaches its instances and no other:
 
 - `list_instances` lists its instances alone.
@@ -369,14 +380,22 @@ created; to change them, create a new token and revoke the old one.
 
 Grants follow the instance ID: editing an instance's name, notes or connection
 string keeps them. Deleting an instance removes it from every token, and an
-instance created later under the same ID is reached by no limited token until
-you create one for it. A token whose instances were all deleted reaches none,
-and the UI marks it **No instances**; it never falls back to every instance.
+instance created later through the UI or the API under the same ID is reached by
+no limited token until you create one for it. A token whose instances were all
+deleted reaches none, and the UI marks it **No instances**; it never falls back
+to every instance.
 
-Instances from the environment (`DB_<ID>_URL`) can be chosen too. Removing the
-variable leaves their grants in place: tokens reach the instance again when it
-comes back under the same ID, unless an instance was created under that ID
-through the UI or the API in the meantime, which clears them.
+Instances from the environment (`DB_<ID>_URL`) can be chosen too, but nothing
+clears their grants, because the environment is not the instance store:
+
+- Removing the variable leaves the grants in place. Tokens reach the instance
+  again when it comes back under the same ID, unless an instance was created
+  under that ID through the UI or the API in the meantime, which clears them.
+- A variable that comes back pointing at another database is reached by the
+  tokens limited to that ID. To move an ID to another database, revoke those
+  tokens and create new ones.
+- An environment instance hides a stored instance with the same ID. Tokens
+  limited to that ID reach the environment's database, not the stored one.
 
 The limit applies to MCP routes. The management API, the UI's schema browser
 included, shows every instance to whoever holds the admin token.

@@ -326,12 +326,17 @@ instances of a new token against the instance manager's list, environment
 instances included, and the instance manager calls `auth.ForgetInstance`
 inside the transaction that creates or deletes an instance, so the change
 commits only once the token store has dropped the grants held under its ID.
-The routes are assembled by two helpers that the tests use as well:
+`auth.ForgetInstance` also counts the drops per ID: a token being created for an
+instance that was deleted or created again meanwhile fails with
+`tokens.ErrConflict` (409) and stores nothing, and the token store lists the
+instances without holding its own lock, so the two stores never wait for each
+other. The routes are assembled by two helpers that the tests use as well:
 
 - `newManagedRouter(manager, auth)` builds the `routing.Router` over the
   instance manager. Its authorizer runs `auth.Authorize` on every tool call
   with the target instance and the token that either middleware put in the
-  request context, before the instance is looked up. Its scope,
+  request context, before the instance is looked up; only `list_instances`
+  may name no instance. Its scope,
   `auth.Scope`, is read once per `list_instances` call to filter the list,
   and once per request to a fixed route, which answers 404 for an instance
   the token does not reach, exactly as for a missing one, and 503 when the
