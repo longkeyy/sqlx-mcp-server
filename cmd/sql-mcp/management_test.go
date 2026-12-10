@@ -19,7 +19,6 @@ import (
 	"github.com/longkeyy/sqlx-mcp-server/internal/config"
 	"github.com/longkeyy/sqlx-mcp-server/internal/instances"
 	"github.com/longkeyy/sqlx-mcp-server/internal/routing"
-	"github.com/longkeyy/sqlx-mcp-server/internal/tokens"
 )
 
 func TestManagedMetadataAndExternalProtection(t *testing.T) {
@@ -98,16 +97,11 @@ func (h testHandler) adminHeaders() map[string]string {
 func newTestManagedHandler(t *testing.T, legacyToken string, databases ...config.DatabaseConfig) testHandler {
 	t.Helper()
 	dataDir := t.TempDir()
-	manager, err := instances.Open(dataDir)
+	manager, auth, err := openStores(dataDir, legacyToken, databases)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { manager.Close() })
-	manager.SetExternal(databases)
-	auth, err := tokens.Open(dataDir, legacyToken)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { auth.Close() })
 	router, err := newManagedRouter(manager, auth)
 	if err != nil {
@@ -585,7 +579,13 @@ type apiToken struct {
 
 func createAPIToken(t *testing.T, handler testHandler, name string, allowExecute bool) apiToken {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"name": name, "allow_execute": allowExecute})
+	return createAPITokenFrom(t, handler, map[string]any{"name": name, "allow_execute": allowExecute})
+}
+
+// createAPITokenFrom creates a token from the given request body.
+func createAPITokenFrom(t *testing.T, handler testHandler, request map[string]any) apiToken {
+	t.Helper()
+	body, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
