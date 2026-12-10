@@ -1,7 +1,9 @@
 import ConnectionFields from "./ConnectionFields.jsx";
 import {
   AuthRequired,
+  SignedOut,
   createAdminApi,
+  isSendableToken,
   storageTokenStore,
 } from "./adminApi.mjs";
 import {
@@ -46,7 +48,7 @@ function App() {
     store: tokenStore,
     login: (reason) => new Promise((resolve) => setLogin({ reason, resolve })),
   });
-  const { api, request } = client.current;
+  const { api, request, signOut: forgetToken } = client.current;
   function answerLogin(token) {
     login?.resolve(token);
     setLogin(null);
@@ -73,16 +75,23 @@ function App() {
       setAuthNeeded(false);
       await fn();
     } catch (e) {
+      // A reply that arrived after sign-out is dropped without a message.
+      if (e instanceof SignedOut) return;
       E(e.message);
       setAuthNeeded(e instanceof AuthRequired);
     }
   }
+  // signOut forgets the token and everything loaded with it. Replies to
+  // requests still in flight are dropped, so nothing comes back on screen.
   function signOut() {
-    tokenStore.clear();
+    forgetToken();
     I([]);
     T([]);
     D("");
+    ST({});
     B(null);
+    O([]);
+    C("");
     CL(null);
     Q("");
     run(load);
@@ -117,6 +126,10 @@ function App() {
     Q("");
     history.pushState({}, "", "/" + v);
   }
+  // The token typed in the prompt; browsers can only send visible ASCII in
+  // a header.
+  const typedToken = adminToken.trim(),
+    typedUnsendable = typedToken !== "" && !isSendableToken(typedToken);
   async function listing(id, cur = "", group = "") {
     const p = new URLSearchParams({ page_size: "1000" });
     if (cur) p.set("cursor", cur);
@@ -526,7 +539,7 @@ function App() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            answerLogin(adminToken);
+            if (typedToken && !typedUnsendable) answerLogin(adminToken);
           }}
         >
           <label>
@@ -539,11 +552,19 @@ function App() {
               onChange={(e) => setAdminToken(e.target.value)}
             />
           </label>
+          {typedUnsendable && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="admin-token-unsendable"
+              message="Admin tokens use only visible ASCII characters, without spaces. Check the value for stray characters."
+            />
+          )}
           <p>This browser keeps the token until you sign out.</p>
           <Button
             type="primary"
             htmlType="submit"
-            disabled={!adminToken.trim()}
+            disabled={!typedToken || typedUnsendable}
             data-testid="admin-token-submit"
           >
             Sign in
