@@ -112,10 +112,12 @@ performs these steps in order:
    yet: each one is connected on the first tool call that targets it, so an
    unreachable database never prevents startup.
 3. Serve until the context is cancelled. Then stop accepting connections, log
-   `Shutdown requested; draining connections (up to 10s)`, end long-lived GET
-   streams (SSE and Streamable HTTP notification streams), and wait up to 10
-   seconds for in-flight requests. Anything still running is force-closed and
-   the process exits 0.
+   `Shutdown requested; draining connections (up to 10s)`, cancel every GET
+   request still in flight, and wait up to 10 seconds for the rest. Cancelling
+   ends the SSE and Streamable HTTP notification streams at once; a metadata
+   GET caught by it fails instead of finishing. POST requests, which carry
+   tool calls, keep running. Anything still running after 10 seconds is
+   force-closed, and the process exits 0.
 
 `/healthz` is a liveness probe, not a readiness probe: it stays 200 while the
 process serves HTTP, including with zero or failing database instances. That
@@ -160,9 +162,10 @@ MCP routes go through `tokens.Middleware`:
   when a credential was presented. When the token store fails, the middleware
   answers 503 rather than letting the request through.
 - The middleware only authenticates the HTTP request. Every tool call checks
-  the token again, so revoking a token, or creating one without execute
-  permission, takes effect in sessions that are already open, including SSE
-  sessions.
+  the token again: revoking a token takes effect in sessions that are already
+  open, including SSE sessions, and a token without execute permission cannot
+  run `execute`. Creating the first token also locks out sessions that were
+  opened anonymously; their next tool call is refused.
 - While the store has no tokens and `AUTH_TOKEN` is unset, MCP routes accept
   anonymous requests. Creating the first token turns authentication on for
   good; revoking every token does not turn it off.
@@ -240,9 +243,9 @@ the tests use as well:
 - `newManagedRouter(manager, auth)` builds the `routing.Router` over the
   instance manager. Its authorizer runs `auth.Authorize` on every tool call
   with the token that the middleware put in the request context.
-- `newManagedHandler(manager, auth, router)` builds the `ServeMux` and returns
-  it with a function that ends long-lived streams when shutdown starts. It
-  mounts:
+- `newManagedHandler(manager, auth, router)` builds the `ServeMux`. It also
+  returns the function that shutdown calls to cancel the GET requests in
+  flight, which ends the long-lived streams. It mounts:
   - `/healthz`;
   - `/api/tokens` on the token store;
   - `/api/instances`, `/api/settings` and `/api/connection/test` on the
@@ -266,16 +269,23 @@ that port only on a trusted network.
 
 - `internal/config/command_test.go`: command parsing, precedence, legacy
   detection, notices, data-dir preparation and usage text.
-- `internal/config/mask_test.go` and `internal/dsn/mask_test.go`: masking,
-  redaction and the duplicate-id error path.
-- `cmd/sql-mcp/management_test.go`: the assembled handler. It covers
-  `/healthz` without databases, token enforcement on every MCP route,
-  Streamable HTTP against SQLite fixtures, the exact SSE `endpoint` events,
-  the metadata API and the read-only external instances.
-- `cmd/sql-mcp/serve_test.go`: graceful shutdown with open SSE streams.
+- `internal/dsn/mask_test.go`: masking and redaction.
+- `internal/config/mask_test.go`: the duplicate-id error names variables, not
+  values.
+- `internal/server/app_test.go`: startup and connection errors stay free of
+  DSN secrets, including a driver error that repeats the DSN.
+- `cmd/sql-mcp/management_test.go`: the assembled handler: `/healthz` without
+  databases, token enforcement on every MCP route, Streamable HTTP against
+  SQLite fixtures, the exact SSE `endpoint` events, and the management API
+  (instance and token lists, metadata through the router, the JSON 404 for
+  unknown paths). It also checks that environment instances are read-only and
+  that the metadata API rejects bad parameters.
+- `cmd/sql-mcp/serve_test.go`: shutdown ends open SSE streams instead of
+  force-closing them at the deadline.
 - `cmd/sql-mcp/main_test.go`: exit codes, stdout purity in stdio, `LISTEN`
-  being ignored by stdio, cancellation, serve startup and shutdown with
-  `--data-dir`, listen conflicts and the legacy notice.
+  being ignored by stdio, cancellation, a store error in stdio reaching the
+  log, serve startup and shutdown with `--data-dir`, `--dsn` databases and
+  `--auth-token` wired into serve, listen conflicts and the legacy notice.
 - `internal/routing/routing_test.go`: gateway and fixed-endpoint routing,
   per-call authorization, unknown and failed instances, and DSN secrets kept
   out of tool errors.

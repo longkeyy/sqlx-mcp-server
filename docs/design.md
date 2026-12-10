@@ -24,7 +24,7 @@ The supported object types are:
 
 ## Runtime Model
 
-The process connects to configured databases at startup from URL-style DSNs. Each active database connection and dialect is represented by an explicit server instance instead of broad package-level state. DSNs are credentials: the startup log prints them with the password and credential query parameters masked, parse errors report only that the URL is malformed, and connection errors are scrubbed of the DSN, its password, and credential query values before they are logged. Connection strings reach the drivers unchanged; masking applies only to output.
+Databases are configured with URL-style DSNs. `sql-mcp serve` connects to a database on the first tool call that targets it, so an unreachable database never blocks startup. Stdio does the same when a data directory is set and the instance comes from `--instance` or the saved default; otherwise it opens and pings its one database at startup. Each active database connection and dialect is represented by an explicit server instance instead of broad package-level state. DSNs are credentials: the connection log prints them with the password and credential query parameters masked, parse errors report only that the URL is malformed, and connection errors are scrubbed of the DSN, its password, and credential query values before they are logged or returned in a tool error. Connection strings reach the drivers unchanged; masking applies only to output.
 
 `DB_URL` is the source of truth for the default target database and includes the database name or SQLite file path. `DB_NAME` controls the MCP server display/logging name for that default database. `DB_MEMO` is an optional short purpose note included in MCP tool descriptions.
 
@@ -32,7 +32,7 @@ Memos reach the model inside a sentence, so configuration normalizes them: contr
 
 Without `DB_URL` the default database is one of the named `DB_{ID}_URL` databases, so `DB_NAME` and `DB_MEMO` describe that database too. They apply when `DEFAULT_DB` selects it or when it is the only database; `DB_{ID}_NAME` and `DB_{ID}_MEMO` take precedence. When several databases exist and the default was chosen implicitly, the global values cannot be attributed to any of them, so they are reported as unused and a warning names the key that would fix it.
 
-Neither the binary nor the Docker image has a built-in DSN; both refuse to start without one. Only the Compose file supplies a default: a persistent SQLite file under the mounted `./data` directory.
+Neither the binary nor the Docker image has a built-in DSN. `sql-mcp serve`, which the image runs, starts without one, and databases can then be added in the management UI. Stdio needs a DSN, or a data directory with a saved default instance. Only the Compose file supplies a default database: a persistent SQLite file under the mounted `./data` directory.
 
 Multiple databases can be configured with Docker-friendly environment variables:
 
@@ -86,16 +86,16 @@ Supported database drivers:
 - SQL Server
 - ClickHouse through the official ClickHouse Go driver.
 
-If `LISTEN` is empty, the process uses stdio instead of starting a network listener.
+Without a subcommand the process uses stdio, unless `LISTEN` or `--listen` is set: that starts the deprecated HTTP mode. `sql-mcp stdio` ignores both, and `sql-mcp serve` listens on `127.0.0.1:8088` when neither is set.
 
-Once a token exists, either `AUTH_TOKEN` or one created in the management UI, MCP endpoints require `Authorization: Bearer <token>` or `?token=<token>`. Query-token authentication exists as a client compatibility fallback; Bearer headers are preferred. `docs/command-modes.md` describes the routes and authentication in detail.
+Once a token exists, either `AUTH_TOKEN` or one created in the management UI, MCP endpoints require `Authorization: Bearer <token>` or `?token=<token>`. Authentication stays on after every UI token is revoked; only deleting `tokens.sqlite`, with `AUTH_TOKEN` unset, returns to anonymous access. Query-token authentication exists as a client compatibility fallback; Bearer headers are preferred. `docs/command-modes.md` describes the routes and authentication in detail.
 
 Supported MCP transports:
 
 - stdio
 - SSE
 - streamable HTTP
-- combined Streamable HTTP and SSE on one network listener with `LISTEN`
+- Streamable HTTP and SSE together on the one listener of `sql-mcp serve`
 
 ## Result Format
 
