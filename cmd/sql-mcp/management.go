@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/longkeyy/sqlx-mcp-server/internal/adminauth"
 	"github.com/longkeyy/sqlx-mcp-server/internal/config"
 	"github.com/longkeyy/sqlx-mcp-server/internal/instances"
 	"github.com/longkeyy/sqlx-mcp-server/internal/routing"
@@ -32,13 +33,20 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 		return exitRuntime
 	}
 	defer auth.Close()
+	// The stores have created the data directory, which holds the token file.
+	guard, err := adminauth.Load(cfg.AdminToken, cfg.DataDir)
+	if err != nil {
+		logger.Printf("Startup error: %v", err)
+		return exitRuntime
+	}
+	logAdminToken(logger, guard)
 	router, err := newManagedRouter(manager, auth)
 	if err != nil {
 		logger.Printf("MCP router: %v", err)
 		return exitRuntime
 	}
 	defer router.Close()
-	handler, endStreams := newManagedHandler(manager, auth, router)
+	handler, endStreams := newManagedHandler(manager, auth, router, guard)
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		logger.Printf("cannot listen: %v", err)
@@ -50,6 +58,18 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 	srv.RegisterOnShutdown(endStreams)
 	logger.Printf("Serving management UI and MCP on http://%s", listener.Addr())
 	return serveHTTP(ctx, srv, listener, logger, shutdownTimeout)
+}
+
+// logAdminToken says where the admin token came from. It never logs the token.
+func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
+	switch guard.Source() {
+	case adminauth.FromConfig:
+		logger.Printf("Admin token: from ADMIN_TOKEN or --admin-token")
+	case adminauth.Generated:
+		logger.Printf("Admin token: generated %s; the management UI asks for it", guard.Path())
+	default:
+		logger.Printf("Admin token: read from %s", guard.Path())
+	}
 }
 
 // newManagedRouter builds the MCP router over the instance manager. Every tool
@@ -65,21 +85,21 @@ func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routin
 // function to call when shutdown starts: it cancels the GET requests in
 // flight, which ends the long-lived streams.
 //
-// /healthz needs no credentials so liveness probes work; it exposes no data.
-// The MCP routes go through the token middleware. MCP tokens do not cover the
-// /api routes or the UI.
-func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router *routing.Router) (http.Handler, func()) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler)
-	mux.Handle("/api/tokens", auth.Handler())
-	mux.Handle("/api/tokens/", auth.Handler())
+// /healthz and the UI files need no credentials: liveness probes must work,
+// and neither exposes data. Every /api route, including the 404 for unknown
+// ones, needs the admin token. The MCP routes need an MCP token. Neither kind
+// of token opens the other's routes.
+func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router *routing.Router, guard *adminauth.Guard) (http.Handler, func()) {
+	api := http.NewServeMux()
+	api.Handle("/api/tokens", auth.Handler())
+	api.Handle("/api/tokens/", auth.Handler())
 	admin := manager.Handler()
-	mux.Handle("/api/connection/test", admin)
-	mux.Handle("/api/connection/test/", admin)
-	mux.Handle("/api/settings", admin)
-	mux.Handle("/api/settings/", admin)
-	mux.Handle("/api/instances", admin)
-	mux.Handle("/api/instances/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api.Handle("/api/connection/test", admin)
+	api.Handle("/api/connection/test/", admin)
+	api.Handle("/api/settings", admin)
+	api.Handle("/api/settings/", admin)
+	api.Handle("/api/instances", admin)
+	api.Handle("/api/instances/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/instances/"), "/")
 		if len(parts) >= 2 && parts[1] == "objects" {
 			serveMetadata(w, r, router, parts)
@@ -87,7 +107,11 @@ func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router 
 		}
 		admin.ServeHTTP(w, r)
 	}))
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeJSONError(w, 404, "unknown API endpoint") })
+	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeJSONError(w, 404, "unknown API endpoint") })
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", healthzHandler)
+	mux.Handle("/api/", guard.Middleware(api))
 	protected := auth.Middleware(router)
 	for _, path := range []string{"/mcp", "/sse", "/message", "/db/"} {
 		mux.Handle(path, protected)
