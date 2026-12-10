@@ -42,7 +42,7 @@ var ErrHelp = errors.New("help requested")
 //
 //	sql-mcp [flags]                  stdio, or legacy HTTP when --listen/LISTEN is set
 //	sql-mcp stdio [flags]            stdio; ignores --listen and LISTEN
-//	sql-mcp serve [flags]            HTTP/SSE; defaults to 127.0.0.1:8088
+//	sql-mcp serve [flags]            UI, API and MCP over HTTP; defaults to 127.0.0.1:8088
 //	sql-mcp help | -h | --help       usage
 //
 // Flags may appear before or after the command. Parsing performs no I/O: the
@@ -57,8 +57,8 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 	flags.StringVar(&values.dsn, "dsn", "", "Database DSN (e.g., mysql://user:pass@host:3306/db)")
 	flags.StringVar(&values.name, "name", "", "Instance name for MCP server display/logging (optional)")
 	flags.StringVar(&values.listen, "listen", "", "HTTP listen address (e.g., :8088 or 127.0.0.1:8088)")
-	flags.StringVar(&values.dataDir, "data-dir", "", "Directory for persistent management data")
-	flags.StringVar(&values.authToken, "auth-token", "", "HTTP/SSE bearer token. Empty disables built-in authentication.")
+	flags.StringVar(&values.dataDir, "data-dir", "", "Directory for the instance and token stores")
+	flags.StringVar(&values.authToken, "auth-token", "", "Legacy MCP token with execute permission")
 
 	mode, explicitStdio, err := parseCommand(flags, args)
 	if err != nil {

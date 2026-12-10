@@ -49,11 +49,13 @@ func healthzHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// streamShutdown ends long-lived GET streams (legacy SSE and the Streamable
-// HTTP notification stream) when shutdown begins. Those handlers return only
-// when their request context is done, so without this http.Server.Shutdown
-// would wait out the grace period for every connected client. Other requests
-// keep their own context and are allowed to finish.
+// streamShutdown cancels every GET request still in flight when shutdown
+// begins. That ends the long-lived streams (legacy SSE and the Streamable HTTP
+// notification stream), whose handlers return only when their request context
+// is done; without it http.Server.Shutdown would wait out the grace period for
+// every connected client. A short GET caught by it, such as a metadata read,
+// fails instead of finishing. Other methods, including the POSTs that carry
+// tool calls, keep their own context and may finish within the grace period.
 type streamShutdown struct {
 	ctx    context.Context
 	cancel context.CancelFunc

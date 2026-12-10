@@ -61,8 +61,9 @@ func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routin
 	}))
 }
 
-// newManagedHandler assembles every route `serve` exposes and returns it with a
-// function that ends long-lived streams when shutdown starts.
+// newManagedHandler assembles every route `serve` exposes. It also returns the
+// function to call when shutdown starts: it cancels the GET requests in
+// flight, which ends the long-lived streams.
 //
 // /healthz needs no credentials so liveness probes work; it exposes no data.
 // The MCP routes go through the token middleware. MCP tokens do not cover the
