@@ -1,0 +1,383 @@
+package tokens
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// instanceList stands in for the instance registry: it names the instances
+// that exist.
+func instanceList(ids ...string) func(context.Context) ([]string, error) {
+	return func(context.Context) ([]string, error) { return ids, nil }
+}
+
+func openScopedManager(t *testing.T, ids ...string) *Manager {
+	t.Helper()
+	manager, err := Open(t.TempDir(), "", WithInstanceIDs(instanceList(ids...)))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	return manager
+}
+
+func mustCreateScoped(t *testing.T, manager *Manager, name string, allowExecute bool, instances []string) (record, string) {
+	t.Helper()
+	rec, secret, err := manager.createToken(context.Background(), name, allowExecute, instances)
+	if err != nil {
+		t.Fatalf("createToken(%q, %q): %v", name, instances, err)
+	}
+	return rec, secret
+}
+
+func TestTokenLimitedToInstancesReachesOnlyThose(t *testing.T) {
+	manager := openScopedManager(t, "app", "reporting", "sales")
+	rec, secret := mustCreateScoped(t, manager, "agent", true, []string{" Sales ", "app", "APP"})
+	if rec.AllInstances || !reflect.DeepEqual(rec.Instances, []string{"app", "sales"}) {
+		t.Fatalf("scope = all %v, %q; want app and sales", rec.AllInstances, rec.Instances)
+	}
+
+	// "" names no instance: list_instances targets none.
+	for _, instance := range []string{"app", "sales", ""} {
+		for _, tool := range []string{"query", "execute"} {
+			if err := manager.Authorize(secret, instance, tool); err != nil {
+				t.Errorf("Authorize(%q, %s) = %v, want nil", instance, tool, err)
+			}
+		}
+	}
+	// IDs match exactly, as the registry resolves them.
+	for _, instance := range []string{"reporting", "ghost", "APP"} {
+		err := manager.Authorize(secret, instance, "query")
+		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), instance) {
+			t.Errorf("Authorize(%q) = %v, want ErrForbidden naming the instance", instance, err)
+		}
+	}
+
+	scope, err := manager.Scope(secret)
+	if err != nil {
+		t.Fatalf("Scope: %v", err)
+	}
+	for instance, want := range map[string]bool{"app": true, "sales": true, "reporting": false, "ghost": false} {
+		if got := scope.Allows(instance); got != want {
+			t.Errorf("Allows(%q) = %v, want %v", instance, got, want)
+		}
+	}
+
+	records, err := manager.list(context.Background())
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(records) != 1 || records[0].AllInstances || !reflect.DeepEqual(records[0].Instances, []string{"app", "sales"}) {
+		t.Fatalf("listed = %+v, want the agent token limited to app and sales", records)
+	}
+}
+
+func TestScopedTokenStillNeedsAllowExecute(t *testing.T) {
+	manager := openScopedManager(t, "app")
+	_, secret := mustCreateScoped(t, manager, "reader", false, []string{"app"})
+	if err := manager.Authorize(secret, "app", "execute"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("execute on app = %v, want ErrForbidden", err)
+	}
+}
+
+func TestTokenForAllInstancesReachesInstancesAddedLater(t *testing.T) {
+	manager := openScopedManager(t, "app")
+	rec, secret := mustCreateScoped(t, manager, "all", false, nil)
+	if !rec.AllInstances || len(rec.Instances) != 0 {
+		t.Fatalf("scope = all %v, %q; want all instances", rec.AllInstances, rec.Instances)
+	}
+	for _, instance := range []string{"app", "added-later", ""} {
+		if err := manager.Authorize(secret, instance, "query"); err != nil {
+			t.Errorf("Authorize(%q) = %v, want nil", instance, err)
+		}
+	}
+	scope, err := manager.Scope(secret)
+	if err != nil {
+		t.Fatalf("Scope: %v", err)
+	}
+	if !scope.Allows("added-later") {
+		t.Fatal("a token for all instances must reach one added later")
+	}
+}
+
+func TestCreateTokenRejectsBadInstanceScopes(t *testing.T) {
+	ctx := context.Background()
+	manager := openScopedManager(t, "app")
+	for name, instances := range map[string][]string{
+		"empty list": {},
+		"blank id":   {" "},
+		"unknown id": {"app", "ghost"},
+	} {
+		_, _, err := manager.createToken(ctx, "agent", false, instances)
+		if !isValidationError(err) {
+			t.Errorf("%s: err = %v, want a validation error", name, err)
+		}
+	}
+	_, _, err := manager.createToken(ctx, "agent", false, []string{"ghost"})
+	if err == nil || !strings.Contains(err.Error(), `"ghost"`) {
+		t.Fatalf("unknown instance error = %v, want it named", err)
+	}
+
+	// Nothing was stored, so anonymous bootstrap access goes on.
+	records, err := manager.list(ctx)
+	if err != nil || len(records) != 0 {
+		t.Fatalf("list = %v, %v; want no tokens", records, err)
+	}
+	if err := manager.Authorize("", "app", "query"); err != nil {
+		t.Fatalf("bootstrap access ended by a refused token: %v", err)
+	}
+}
+
+func TestCreateTokenWithoutInstanceListKnowsNoInstance(t *testing.T) {
+	manager, _ := openTestManager(t, "")
+	_, _, err := manager.createToken(context.Background(), "agent", false, []string{"app"})
+	if !isValidationError(err) {
+		t.Fatalf("err = %v, want a validation error", err)
+	}
+}
+
+func TestCreateTokenFailsWhenInstancesCannotBeListed(t *testing.T) {
+	manager, err := Open(t.TempDir(), "", WithInstanceIDs(func(context.Context) ([]string, error) {
+		return nil, errors.New("instance store down")
+	}))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	_, _, err = manager.createToken(context.Background(), "agent", false, []string{"app"})
+	if err == nil || isValidationError(err) {
+		t.Fatalf("err = %v, want a server-side failure", err)
+	}
+	// A token for all instances needs no list.
+	if _, _, err := manager.createToken(context.Background(), "all", false, nil); err != nil {
+		t.Fatalf("token for all instances: %v", err)
+	}
+}
+
+func TestRevokeRemovesTheInstanceScope(t *testing.T) {
+	ctx := context.Background()
+	manager := openScopedManager(t, "app", "sales")
+	rec, _ := mustCreateScoped(t, manager, "agent", false, []string{"app", "sales"})
+	if removed, err := manager.revokeToken(ctx, rec.ID); err != nil || !removed {
+		t.Fatalf("revokeToken = %v, %v", removed, err)
+	}
+	var rows int
+	if err := manager.store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM token_instances WHERE token_id = ?`, rec.ID).Scan(&rows); err != nil {
+		t.Fatalf("count scope rows: %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("%d scope rows outlived the token", rows)
+	}
+}
+
+func TestForgetInstanceRemovesItsGrants(t *testing.T) {
+	ctx := context.Background()
+	manager := openScopedManager(t, "app", "sales")
+	_, both := mustCreateScoped(t, manager, "both", false, []string{"app", "sales"})
+	appOnlyRec, appOnly := mustCreateScoped(t, manager, "app-only", false, []string{"app"})
+	_, all := mustCreateScoped(t, manager, "all", false, nil)
+
+	if err := manager.ForgetInstance(ctx, "app"); err != nil {
+		t.Fatalf("ForgetInstance: %v", err)
+	}
+	if err := manager.Authorize(both, "sales", "query"); err != nil {
+		t.Errorf("both on sales = %v, want nil", err)
+	}
+	// An instance created later as app is a different one: no grant carries
+	// over to it.
+	for _, secret := range []string{both, appOnly} {
+		if err := manager.Authorize(secret, "app", "query"); !errors.Is(err, ErrForbidden) {
+			t.Errorf("forgotten app = %v, want ErrForbidden", err)
+		}
+	}
+	if err := manager.Authorize(all, "app", "query"); err != nil {
+		t.Errorf("all on app = %v, want nil", err)
+	}
+	// Losing its last instance leaves a token with none, never with all.
+	scope, err := manager.Scope(appOnly)
+	if err != nil {
+		t.Fatalf("Scope: %v", err)
+	}
+	if scope.Allows("app") || scope.Allows("sales") || scope.Allows("other") {
+		t.Fatal("a token whose instances are gone must reach nothing")
+	}
+	records, err := manager.list(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	for _, rec := range records {
+		if rec.ID == appOnlyRec.ID && (rec.AllInstances || len(rec.Instances) != 0) {
+			t.Fatalf("app-only after forget = %+v, want no instances", rec)
+		}
+	}
+
+	if err := manager.ForgetInstance(ctx, "never-granted"); err != nil {
+		t.Fatalf("ForgetInstance of an ID without grants: %v", err)
+	}
+}
+
+func TestScopeFollowsAuthentication(t *testing.T) {
+	manager, _ := openTestManager(t, "")
+	scope, err := manager.Scope("")
+	if err != nil || !scope.Allows("app") {
+		t.Fatalf("bootstrap scope = %v, %v; want every instance", scope, err)
+	}
+	mustCreateToken(t, manager, "reader", false)
+	for _, token := range []string{"", "wrong"} {
+		if _, err := manager.Scope(token); !errors.Is(err, ErrUnauthorized) {
+			t.Errorf("Scope(%q) = %v, want ErrUnauthorized", token, err)
+		}
+	}
+
+	legacy, _ := openTestManager(t, "legacy-secret")
+	if scope, err := legacy.Scope("legacy-secret"); err != nil || !scope.Allows("app") {
+		t.Fatalf("legacy scope = %v, %v; want every instance", scope, err)
+	}
+
+	if err := manager.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := manager.Scope("x"); !errors.Is(err, ErrClosed) {
+		t.Errorf("Scope after Close = %v, want ErrClosed", err)
+	}
+	if err := manager.ForgetInstance(context.Background(), "app"); !errors.Is(err, ErrClosed) {
+		t.Errorf("ForgetInstance after Close = %v, want ErrClosed", err)
+	}
+}
+
+// writeVersion1Store creates tokens.sqlite as schema version 1 left it, with
+// one token for secret.
+func writeVersion1Store(t *testing.T, dir, secret string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", storeDSN(filepath.Join(dir, storeFileName)))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	for _, stmt := range []string{
+		`CREATE TABLE tokens (
+			seq           INTEGER PRIMARY KEY,
+			id            TEXT    NOT NULL UNIQUE,
+			name          TEXT    NOT NULL,
+			token_hash    TEXT    NOT NULL UNIQUE,
+			allow_execute INTEGER NOT NULL DEFAULT 0 CHECK (allow_execute IN (0, 1)),
+			created_at    TEXT    NOT NULL
+		)`,
+		`CREATE TABLE settings (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)`,
+		`INSERT INTO tokens (id, name, token_hash, allow_execute, created_at)
+		 VALUES ('t1', 'old', '` + digest(secret) + `', 0, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO settings (key, value) VALUES ('auth_enabled', '1')`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+}
+
+func TestVersion1StoreKeepsTokensForAllInstances(t *testing.T) {
+	dir := t.TempDir()
+	writeVersion1Store(t, dir, "sqlmcp_old")
+	manager, err := Open(dir, "", WithInstanceIDs(instanceList("app")))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	for _, instance := range []string{"app", "any"} {
+		if err := manager.Authorize("sqlmcp_old", instance, "query"); err != nil {
+			t.Errorf("old token on %q = %v, want nil", instance, err)
+		}
+	}
+	records, err := manager.list(context.Background())
+	if err != nil || len(records) != 1 || !records[0].AllInstances {
+		t.Fatalf("list = %+v, %v; want the old token for all instances", records, err)
+	}
+	var version int
+	if err := manager.store.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != schemaVersion {
+		t.Fatalf("user_version = %d, %v; want %d", version, err, schemaVersion)
+	}
+	// A scoped token works in the migrated store.
+	_, secret := mustCreateScoped(t, manager, "new", false, []string{"app"})
+	if err := manager.Authorize(secret, "any", "query"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("scoped token on another instance = %v, want ErrForbidden", err)
+	}
+}
+
+func TestOpenRefusesANewerStore(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", storeDSN(filepath.Join(dir, storeFileName)))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 99`); err != nil {
+		t.Fatalf("set version: %v", err)
+	}
+	db.Close()
+	if manager, err := Open(dir, ""); err == nil {
+		manager.Close()
+		t.Fatal("Open accepted a store from a newer version")
+	}
+}
+
+func TestHandlerCreatesAndListsScopedTokens(t *testing.T) {
+	manager := openScopedManager(t, "app", "sales")
+	srv := httptest.NewServer(manager.Handler())
+	defer srv.Close()
+
+	resp, body := apiRequest(t, srv, http.MethodPost, "/api/tokens", map[string]any{"name": "agent", "instances": []string{"sales", "app"}})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create status = %d, body %v", resp.StatusCode, body)
+	}
+	if body["all_instances"] != false || !reflect.DeepEqual(body["instances"], []any{"app", "sales"}) {
+		t.Fatalf("created = %v, want all_instances false and app, sales", body)
+	}
+	resp, body = apiRequest(t, srv, http.MethodPost, "/api/tokens", map[string]any{"name": "all"})
+	if resp.StatusCode != http.StatusCreated || body["all_instances"] != true || !reflect.DeepEqual(body["instances"], []any{}) {
+		t.Fatalf("create without instances = %d %v, want all_instances true and []", resp.StatusCode, body)
+	}
+
+	resp, body = apiRequest(t, srv, http.MethodGet, "/api/tokens", nil)
+	listed, _ := body["tokens"].([]any)
+	if resp.StatusCode != http.StatusOK || len(listed) != 2 {
+		t.Fatalf("list = %d %v", resp.StatusCode, body)
+	}
+	first, _ := listed[0].(map[string]any)
+	second, _ := listed[1].(map[string]any)
+	if first["all_instances"] != false || !reflect.DeepEqual(first["instances"], []any{"app", "sales"}) ||
+		second["all_instances"] != true || !reflect.DeepEqual(second["instances"], []any{}) {
+		t.Fatalf("listed scopes = %v", listed)
+	}
+}
+
+func TestHandlerRejectsBadInstanceScopes(t *testing.T) {
+	manager := openScopedManager(t, "app")
+	srv := httptest.NewServer(manager.Handler())
+	defer srv.Close()
+
+	for name, instances := range map[string]any{
+		"empty list":     []string{},
+		"unknown id":     []string{"ghost"},
+		"not a list":     "app",
+		"not a string":   []any{1},
+		"null in a list": []any{nil},
+	} {
+		resp, body := apiRequest(t, srv, http.MethodPost, "/api/tokens", map[string]any{"name": "agent", "instances": instances})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, body %v; want 400", name, resp.StatusCode, body)
+		}
+	}
+	// null means every instance, like leaving the field out.
+	resp, body := apiRequest(t, srv, http.MethodPost, "/api/tokens", map[string]any{"name": "agent", "instances": nil})
+	if resp.StatusCode != http.StatusCreated || body["all_instances"] != true {
+		t.Fatalf("instances null = %d %v, want a token for all instances", resp.StatusCode, body)
+	}
+}

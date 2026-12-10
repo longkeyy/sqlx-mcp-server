@@ -22,7 +22,7 @@ func testDownstream(manager *Manager, seen *seenRequest) http.Handler {
 		// The downstream stands in for the MCP layer, where tool names carry no
 		// leading slash; the path is shortened only to select one.
 		seen.tool = strings.TrimPrefix(r.URL.Path, "/")
-		if err := manager.Authorize(seen.token, seen.tool); err != nil {
+		if err := manager.Authorize(seen.token, "", seen.tool); err != nil {
 			http.Error(w, "denied", http.StatusForbidden)
 			return
 		}
@@ -223,7 +223,7 @@ func TestBearerTokenParsing(t *testing.T) {
 func TestAuthorizeRejectsOversizedToken(t *testing.T) {
 	manager, _ := openTestManager(t, "")
 	mustCreateToken(t, manager, "reader", false)
-	err := manager.Authorize(strings.Repeat("a", 10_000), "query")
+	err := manager.Authorize(strings.Repeat("a", 10_000), "", "query")
 	if !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("oversized token error = %v, want ErrUnauthorized", err)
 	}

@@ -20,11 +20,15 @@ const (
 // Handler returns the token administration API. It owns /api/tokens only and
 // must be mounted outside Middleware, without http.StripPrefix:
 //
-//	GET    /api/tokens      -> 200 {"tokens":[{id,name,allow_execute,created_at}]}
-//	POST   /api/tokens      -> 201 {id,name,allow_execute,created_at,token}
+//	GET    /api/tokens      -> 200 {"tokens":[{id,name,allow_execute,all_instances,instances,created_at}]}
+//	POST   /api/tokens      -> 201 {id,name,allow_execute,all_instances,instances,created_at,token}
 //	DELETE /api/tokens/{id} -> 204
 //
-// The plaintext token appears only in the POST response. Errors are JSON
+// POST takes {name, allow_execute, instances}. Without instances, or with
+// null, the token reaches every instance, including ones added later
+// (all_instances true, instances []). With a list of instance IDs it reaches
+// only those; they must exist. The plaintext token appears only in the POST
+// response. Errors are JSON
 // objects {"error":"..."}. Unsafe requests from cross-origin browsers are
 // rejected with 403; direct clients without Origin/Sec-Fetch-Site are allowed.
 // The API has no login of its own: serve mounts it behind the admin token
@@ -111,7 +115,7 @@ func (m *Manager) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	rec, secret, err := m.createToken(r.Context(), req.Name, req.AllowExecute)
+	rec, secret, err := m.createToken(r.Context(), req.Name, req.AllowExecute, req.Instances)
 	if err != nil {
 		if isValidationError(err) {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -142,24 +146,35 @@ func (m *Manager) handleDelete(w http.ResponseWriter, r *http.Request, id string
 
 // tokenJSON is the public, non-secret representation of a token.
 type tokenJSON struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	AllowExecute bool   `json:"allow_execute"`
-	CreatedAt    string `json:"created_at"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	AllowExecute bool     `json:"allow_execute"`
+	AllInstances bool     `json:"all_instances"`
+	Instances    []string `json:"instances"`
+	CreatedAt    string   `json:"created_at"`
 }
 
 func newTokenJSON(rec record) tokenJSON {
+	instances := rec.Instances
+	if instances == nil {
+		instances = []string{}
+	}
 	return tokenJSON{
 		ID:           rec.ID,
 		Name:         rec.Name,
 		AllowExecute: rec.AllowExecute,
+		AllInstances: rec.AllInstances,
+		Instances:    instances,
 		CreatedAt:    rec.CreatedAt,
 	}
 }
 
+// createRequest is the POST body. Instances stays nil when the field is
+// missing or null, and is an empty slice for [].
 type createRequest struct {
-	Name         string `json:"name"`
-	AllowExecute bool   `json:"allow_execute"`
+	Name         string   `json:"name"`
+	AllowExecute bool     `json:"allow_execute"`
+	Instances    []string `json:"instances"`
 }
 
 // decodeCreateRequest parses a single bounded JSON object. A missing

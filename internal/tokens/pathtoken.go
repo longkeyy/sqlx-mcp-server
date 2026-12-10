@@ -34,8 +34,8 @@ func PathPrefix(ctx context.Context) string {
 // A path with no token, or with nothing after it, gets 404. Otherwise the
 // token is checked as Middleware checks one: 401 when it is wrong, 503 when
 // the store fails, and through during bootstrap. Tool permissions are still
-// checked on every call with Authorize(TokenFromContext(ctx), tool), and
-// PathPrefix(ctx) returns the prefix.
+// checked on every call with Authorize(TokenFromContext(ctx), instance, tool),
+// and PathPrefix(ctx) returns the prefix.
 func (m *Manager) PathMiddleware(next http.Handler) http.Handler {
 	if next == nil {
 		panic("tokens: PathMiddleware requires a non-nil handler")

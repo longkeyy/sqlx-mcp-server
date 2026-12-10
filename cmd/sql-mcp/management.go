@@ -86,7 +86,7 @@ func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
 func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routing.Router, error) {
 	return routing.New(manager,
 		routing.WithAuthorizer(func(ctx context.Context, tool string) error {
-			return auth.Authorize(tokens.TokenFromContext(ctx), tool)
+			return auth.Authorize(tokens.TokenFromContext(ctx), "", tool)
 		}),
 		routing.WithBasePath(func(r *http.Request) string {
 			return tokens.PathPrefix(r.Context())

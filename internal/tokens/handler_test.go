@@ -80,7 +80,7 @@ func TestHandlerLifecycle(t *testing.T) {
 	if created["created_at"] == "" || created["id"] == "" {
 		t.Fatalf("create response missing metadata: %v", created)
 	}
-	if err := manager.Authorize(secret, "query"); err != nil {
+	if err := manager.Authorize(secret, "", "query"); err != nil {
 		t.Fatalf("created token rejected: %v", err)
 	}
 
@@ -109,7 +109,7 @@ func TestHandlerLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete status = %d, want 204", resp.StatusCode)
 	}
-	if err := manager.Authorize(secret, "query"); err == nil {
+	if err := manager.Authorize(secret, "", "query"); err == nil {
 		t.Fatal("revoked token still authorized")
 	}
 	resp, _ = apiRequest(t, srv, http.MethodDelete, "/api/tokens/"+id, nil)
@@ -146,7 +146,7 @@ func TestHandlerAllowsExecuteAndDuplicateNames(t *testing.T) {
 		t.Fatalf("allow_execute not persisted: %v", first)
 	}
 	secret, _ := second["token"].(string)
-	if err := manager.Authorize(secret, "execute"); err != nil {
+	if err := manager.Authorize(secret, "", "execute"); err != nil {
 		t.Fatalf("execute-enabled token denied: %v", err)
 	}
 }
