@@ -211,7 +211,8 @@ func readEndpointEvent(t *testing.T, body io.Reader) string {
 	}
 }
 
-// syncWriter serializes writes from the parallel build goroutines.
+// syncWriter serializes writes to a shared buffer from the goroutines of a
+// running server or command.
 type syncWriter struct {
 	mu sync.Mutex
 	w  io.Writer
@@ -235,8 +236,9 @@ func TestServeHandlesGracefulShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var logs lockedBuffer
 	exit := make(chan int, 1)
-	go func() { exit <- serveHTTP(ctx, srv, listener, log.New(io.Discard, "", 0), time.Second) }()
+	go func() { exit <- serveHTTP(ctx, srv, listener, log.New(&logs, "", 0), time.Second) }()
 
 	base := "http://" + listener.Addr().String()
 	waitForHealth(t, base)
@@ -266,6 +268,14 @@ func TestServeHandlesGracefulShutdown(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("shutdown took %s despite the open SSE stream", elapsed)
+	}
+	// The grace period is short, so a forced close would also finish in time;
+	// the log tells the two apart.
+	if strings.Contains(logs.String(), "Forcing close") {
+		t.Fatalf("the streams were cut off at the deadline instead of ended at shutdown: %q", logs.String())
+	}
+	if !strings.Contains(logs.String(), "Server stopped") {
+		t.Fatalf("missing the final shutdown log line: %q", logs.String())
 	}
 }
 
