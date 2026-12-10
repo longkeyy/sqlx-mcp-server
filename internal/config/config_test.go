@@ -140,22 +140,30 @@ func TestParseConfigUsesAdminToken(t *testing.T) {
 	}
 }
 
-func TestParseConfigRejectsAShortAdminTokenForServe(t *testing.T) {
+func TestParseConfigRejectsABadAdminTokenForServe(t *testing.T) {
 	short := strings.Repeat("x", adminauth.MinTokenLength-1)
-	for _, args := range [][]string{
-		{"serve", "--admin-token", short},
-		{"--listen", "127.0.0.1:0", "--dsn", "sqlite://:memory:", "--admin-token", short},
+	long := strings.Repeat("x", adminauth.MinTokenLength)
+	for name, token := range map[string]string{
+		"too short":    short,
+		"inner space":  long + " " + long,
+		"non-ASCII":    long + "\u00e9",
+		"control 0x7f": long + "\x7f",
 	} {
-		_, err := ParseArgs(args, nil)
-		if err == nil {
-			t.Fatalf("%v: accepted an admin token shorter than %d characters", args, adminauth.MinTokenLength)
+		for _, args := range [][]string{
+			{"serve", "--admin-token", token},
+			{"--listen", "127.0.0.1:0", "--dsn", "sqlite://:memory:", "--admin-token", token},
+		} {
+			_, err := ParseArgs(args, nil)
+			if err == nil {
+				t.Fatalf("%s: %v: accepted the admin token", name, args)
+			}
+			if !strings.Contains(err.Error(), "ADMIN_TOKEN") || strings.Contains(err.Error(), long) || strings.Contains(err.Error(), short) {
+				t.Fatalf("%s: %v: the error should name the setting but not echo the token: %v", name, args, err)
+			}
 		}
-		if !strings.Contains(err.Error(), "ADMIN_TOKEN") || strings.Contains(err.Error(), short) {
-			t.Fatalf("%v: the error should name the setting but not echo the token: %v", args, err)
+		if _, err := ParseArgs([]string{"serve"}, map[string]string{envAdminToken: token}); err == nil {
+			t.Fatalf("%s: accepted ADMIN_TOKEN", name)
 		}
-	}
-	if _, err := ParseArgs([]string{"serve"}, map[string]string{envAdminToken: short}); err == nil {
-		t.Fatal("accepted a short ADMIN_TOKEN")
 	}
 
 	// stdio never serves the management API, so a shared .env with a short
