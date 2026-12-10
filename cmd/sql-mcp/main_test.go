@@ -372,6 +372,25 @@ func TestRunStdioRejectsUnknownManagedInstance(t *testing.T) {
 	}
 }
 
+// A store error while reading the default instance must reach the log; the
+// process used to exit 1 without saying why. A cancelled context makes the
+// lookup fail without touching the store files.
+func TestRunStdioLogsDefaultInstanceLookupFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stdout, stderr lockedBuffer
+	code := run(ctx, []string{"stdio", "--data-dir", t.TempDir()}, nil, nil, &syncWriter{w: &stdout}, &syncWriter{w: &stderr})
+	if code != exitRuntime {
+		t.Fatalf("exit code=%d, want %d (stderr=%s)", code, exitRuntime, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "cannot read the default instance: context canceled") {
+		t.Fatalf("expected the lookup failure in the log, got %q", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("diagnostics must not reach stdout: %q", stdout.String())
+	}
+}
+
 func TestRunStdioIgnoresListener(t *testing.T) {
 	// A LISTEN value that cannot be bound proves stdio never opens a port.
 	result := runOnce(t, []string{"stdio", "--dsn", sqliteDSN(t, "ignore-listen")}, map[string]string{
@@ -442,7 +461,7 @@ func TestRunServeServesAndShutsDown(t *testing.T) {
 	base := waitForServeAddress(t, &stderr)
 	waitForHealth(t, base)
 
-	// The static instance answers MCP over the legacy default route.
+	// The unified gateway answers MCP on /mcp.
 	resp, err := http.Post(base+"/mcp", "application/json", initializeBody(t))
 	if err != nil {
 		t.Fatal(err)
@@ -475,6 +494,72 @@ func TestRunServeServesAndShutsDown(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("serve must not write to stdout: %q", stdout.String())
 	}
+}
+
+// TestRunServeWiresDatabasesAndLegacyToken starts the real command: databases
+// from flags and the environment must be reachable as instances, and the
+// legacy AUTH_TOKEN (here --auth-token) must protect the MCP routes.
+func TestRunServeWiresDatabasesAndLegacyToken(t *testing.T) {
+	token := randomToken(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var stdout, stderr lockedBuffer
+	args := []string{"serve", "--listen", "127.0.0.1:0", "--dsn", sqliteDSN(t, "wired-marker"),
+		"--auth-token", token, "--data-dir", t.TempDir()}
+	exit := make(chan int, 1)
+	go func() {
+		exit <- run(ctx, args, nil, nil, &syncWriter{w: &stdout}, &syncWriter{w: &stderr})
+	}()
+
+	base := waitForServeAddress(t, &stderr)
+	waitForHealth(t, base)
+	server := liveServer(base)
+	if resp := doRequest(t, server, http.MethodPost, "/mcp", initializeBody(t), mcpHeaders("")); resp.Code != http.StatusUnauthorized {
+		t.Fatalf("/mcp without the token status=%d, want 401", resp.Code)
+	}
+	client := &mcpClient{handler: server, path: "/db/default/mcp", token: token}
+	client.initialize(t)
+	assertMarker(t, client, "wired-marker")
+
+	cancel()
+	select {
+	case code := <-exit:
+		if code != exitOK {
+			t.Fatalf("exit code=%d, want %d (stderr=%s)", code, exitOK, stderr.String())
+		}
+	case <-time.After(shutdownTimeout + 5*time.Second):
+		t.Fatal("serve did not shut down")
+	}
+}
+
+// liveServer forwards each request to a running server at its base URL, so
+// doRequest and mcpClient can drive the process that run started.
+type liveServer string
+
+func (base liveServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, string(base)+r.URL.RequestURI(), bytes.NewReader(body))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	req.Header = r.Header.Clone()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	for key, values := range resp.Header {
+		w.Header()[key] = values
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func TestRunServeListenConflictExitsOne(t *testing.T) {

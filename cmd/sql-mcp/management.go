@@ -32,13 +32,43 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 		return exitRuntime
 	}
 	defer auth.Close()
-	router, err := routing.New(manager, routing.WithAuthorizer(func(ctx context.Context, tool string) error {
-		return auth.Authorize(tokens.TokenFromContext(ctx), tool)
-	}))
+	router, err := newManagedRouter(manager, auth)
 	if err != nil {
+		logger.Printf("MCP router: %v", err)
 		return exitRuntime
 	}
 	defer router.Close()
+	handler, endStreams := newManagedHandler(manager, auth, router)
+	listener, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		logger.Printf("cannot listen: %v", err)
+		return exitRuntime
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
+	// SSE and Streamable HTTP GET streams only end when their request context
+	// does; end them as soon as shutdown starts so draining is prompt.
+	srv.RegisterOnShutdown(endStreams)
+	logger.Printf("Serving management UI and MCP on http://%s", listener.Addr())
+	return serveHTTP(ctx, srv, listener, logger, shutdownTimeout)
+}
+
+// newManagedRouter builds the MCP router over the instance manager. Every tool
+// call is authorized against the token store, using the credential that the
+// HTTP middleware put in the request context.
+func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routing.Router, error) {
+	return routing.New(manager, routing.WithAuthorizer(func(ctx context.Context, tool string) error {
+		return auth.Authorize(tokens.TokenFromContext(ctx), tool)
+	}))
+}
+
+// newManagedHandler assembles every route `serve` exposes. It also returns the
+// function to call when shutdown starts: it cancels the GET requests in
+// flight, which ends the long-lived streams.
+//
+// /healthz needs no credentials so liveness probes work; it exposes no data.
+// The MCP routes go through the token middleware. MCP tokens do not cover the
+// /api routes or the UI.
+func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router *routing.Router) (http.Handler, func()) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthzHandler)
 	mux.Handle("/api/tokens", auth.Handler())
@@ -63,16 +93,8 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 		mux.Handle(path, protected)
 	}
 	mux.Handle("/", webui.Handler())
-	listener, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		logger.Printf("cannot listen: %v", err)
-		return exitRuntime
-	}
 	streams := newStreamShutdown()
-	srv := &http.Server{Handler: streams.wrap(mux), ReadHeaderTimeout: readHeaderTimeout}
-	srv.RegisterOnShutdown(streams.end)
-	logger.Printf("Serving management UI and MCP on http://%s", listener.Addr())
-	return serveHTTP(ctx, srv, listener, logger, shutdownTimeout)
+	return streams.wrap(mux), streams.end
 }
 
 func serveMetadata(w http.ResponseWriter, r *http.Request, router *routing.Router, parts []string) {

@@ -2,11 +2,12 @@
 //
 // Modes:
 //   - stdio (default, or `sql-mcp stdio`): JSON-RPC on stdin/stdout, logs on stderr.
-//   - serve (`sql-mcp serve`): Streamable HTTP and legacy SSE transports.
+//   - serve (`sql-mcp serve`): one HTTP listener for the management UI and API
+//     and for MCP over Streamable HTTP and legacy SSE.
 //
 // The deprecated no-subcommand `--listen`/LISTEN startup is kept as an alias of
-// serve with a migration notice. Static databases come from --dsn/DB_URL and
-// DB_{ID}_URL; --data-dir is accepted for the instance store assembled later.
+// serve with a migration notice. Databases come from --dsn/DB_URL and
+// DB_{ID}_URL, and from the instance store in the data directory (--data-dir).
 package main
 
 import (

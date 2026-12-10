@@ -2,14 +2,11 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/longkeyy/sqlx-mcp-server/internal/dsn"
 )
 
 const (
@@ -285,64 +282,3 @@ func envMapFromOS() map[string]string {
 	}
 	return env
 }
-
-// MaskDSN masks sensitive information in a DSN for logging.
-//
-// Deprecated: use dsn.Mask, which also masks credential query parameters.
-func MaskDSN(raw string) string {
-	return dsn.Mask(raw)
-}
-
-// RedactDSN removes a DSN and the credentials it contains from text, such as
-// a driver or URL-parser error, before the text is logged or returned to a
-// client. Raw, quoted (%q) and percent-decoded forms are all replaced.
-func RedactDSN(text, dsn string) string {
-	if text == "" || dsn == "" {
-		return text
-	}
-	text = replaceAllForms(text, dsn, MaskDSN(dsn))
-	for _, secret := range dsnSecrets(dsn) {
-		text = replaceAllForms(text, secret, "***")
-	}
-	return text
-}
-
-func replaceAllForms(text, old, replacement string) string {
-	text = strings.ReplaceAll(text, old, replacement)
-	quoted := strconv.Quote(old)
-	if inner := quoted[1 : len(quoted)-1]; inner != old {
-		text = strings.ReplaceAll(text, inner, replacement)
-	}
-	return text
-}
-
-// dsnSecrets returns the credential values embedded in a DSN: the userinfo
-// password and password-like query parameters, as written and decoded.
-func dsnSecrets(dsn string) []string {
-	var secrets []string
-	add := func(value string) {
-		if value == "" {
-			return
-		}
-		secrets = append(secrets, value)
-		if decoded, err := url.QueryUnescape(value); err == nil && decoded != value && decoded != "" {
-			secrets = append(secrets, decoded)
-		}
-	}
-	if _, rest, ok := strings.Cut(dsn, "://"); ok {
-		if at := strings.LastIndex(rest, "@"); at >= 0 {
-			if _, password, ok := strings.Cut(rest[:at], ":"); ok {
-				add(password)
-			}
-		}
-	}
-	for _, match := range secretQueryParamPattern.FindAllStringSubmatch(dsn, -1) {
-		add(match[2])
-	}
-	return secrets
-}
-
-// secretQueryParamPattern matches credential-bearing DSN parameters such as
-// sqlserver's password=... or clickhouse's password=...; group 1 is the key
-// and separator, group 2 the value.
-var secretQueryParamPattern = regexp.MustCompile(`(?i)([?&;](?:password|passwd|pwd|secret|token|access_token|api_key)=)([^&;#]*)`)

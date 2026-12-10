@@ -47,8 +47,12 @@ func newAppServer(cfg config.DatabaseConfig) (*AppServer, error) {
 	return app, nil
 }
 
+// sqlOpen is sql.Open. Tests replace it with a driver whose errors echo the
+// connection string, which the real drivers do not do offline.
+var sqlOpen = sql.Open
+
 func openConnectionPool(dsnConfig *dsn.Config, cfg config.DatabaseConfig) (*sql.DB, error) {
-	db, err := sql.Open(dsnConfig.SQLDriver, dsnConfig.ConnStr)
+	db, err := sqlOpen(dsnConfig.SQLDriver, dsnConfig.ConnStr)
 	if err != nil {
 		return nil, err
 	}
@@ -139,28 +143,6 @@ func MountHTTPServers(mux *http.ServeMux, apps map[string]*AppServer, defaultID 
 
 	for id, app := range apps {
 		mux.Handle("/db/"+id+"/mcp", mcpserver.NewStreamableHTTPServer(app.mcpServer, mcpserver.WithEndpointPath("/db/"+id+"/mcp")))
-	}
-	return nil
-}
-
-func MountSSEServers(mux *http.ServeMux, apps map[string]*AppServer, defaultID string) error {
-	defaultApp, err := GetDefaultApp(apps, defaultID)
-	if err != nil {
-		return err
-	}
-	defaultSSE := mcpserver.NewSSEServer(defaultApp.mcpServer, mcpserver.WithAppendQueryToMessageEndpoint())
-	mux.Handle("/sse", defaultSSE)
-	mux.Handle("/message", defaultSSE)
-
-	for id, app := range apps {
-		sse := mcpserver.NewSSEServer(
-			app.mcpServer,
-			mcpserver.WithSSEEndpoint("/db/"+id+"/sse"),
-			mcpserver.WithMessageEndpoint("/db/"+id+"/message"),
-			mcpserver.WithAppendQueryToMessageEndpoint(),
-		)
-		mux.Handle("/db/"+id+"/sse", sse)
-		mux.Handle("/db/"+id+"/message", sse)
 	}
 	return nil
 }

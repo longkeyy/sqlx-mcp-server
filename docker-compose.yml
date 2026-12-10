@@ -12,7 +12,8 @@ services:
       - DB_URL=${DB_URL-${DATABASE_URL-sqlite:///app/data/sql-mcp.db}}
       - DB_NAME=${INSTANCE_NAME:-${DB_NAME:-sql-mcp}}
       - DB_MEMO=${DB_MEMO:-}
-      # Route /mcp and /sse to a named database, e.g. DEFAULT_DB=APP.
+      # Default database id, e.g. DEFAULT_DB=APP. /mcp is a gateway over every
+      # database and is not bound to it; see README "Multi-Database Routing".
       - DEFAULT_DB=${DEFAULT_DB:-${DEFAULT_DATABASE:-}}
       - AUTH_TOKEN=${AUTH_TOKEN:-}
       # Optional multi-database routes:
