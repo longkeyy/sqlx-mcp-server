@@ -10,7 +10,7 @@ The SQLite driver is `modernc.org/sqlite`, so SQLite builds can run with `CGO_EN
 
 - Query SQL databases through MCP tools.
 - Embedded React + Ant Design administration UI: instance CRUD, connection tests, default selection, metadata browsing, and token management, behind an admin token. No SQL editor.
-- Persistent instance/token stores, per-call token revocation checks, and optional execute permission.
+- Persistent instance/token stores, per-call token revocation checks, optional execute permission, and tokens limited to chosen instances.
 - Paginated object discovery with rule-based grouping of suspected shard tables.
 - Supports MySQL, MariaDB, Percona, TiDB, OceanBase, Apache Doris, StarRocks, PostgreSQL, CockroachDB, Greenplum, openGauss, MogDB, SQLite, SQL Server, and ClickHouse DSNs.
 - Provides `query`, `execute`, `list_objects`, and `describe_object` tools.
@@ -341,11 +341,45 @@ for it on the first visit, and scripts that call `/api/...` must send the header
 
 Create tokens in the UI at `/tokens`. Tokens are displayed only at creation and
 stored as digests. With a new token, the UI lists ready-to-paste addresses that
-carry it, for the gateway and for each instance, and a client config with one
-server per instance, or the gateway when there is no instance.
+carry it, for the gateway and for each instance the token reaches, and a client
+config with one server per instance, or the gateway when there is no instance.
 `allow_execute=false` blocks the `execute` tool; database
 account permissions remain the SQL privilege boundary. Credentials and permissions
 are checked on every tool call, including existing SSE sessions after revocation.
+
+A token reaches every instance, including instances added later, unless you
+limit it. In the UI, choose **Only the instances chosen here** when you create
+it; through the API, list the instances in `instances`:
+
+```bash
+curl -H "Authorization: Bearer $(cat data/admin-token)" -H "Content-Type: application/json" \
+  -d '{"name":"reports","instances":["reporting"]}' http://127.0.0.1:8088/api/tokens
+```
+
+A limited token reaches its instances and no other:
+
+- `list_instances` lists its instances alone.
+- A gateway call that names another instance fails with the same error as a
+  call that names an instance that does not exist.
+- The fixed routes of another instance, `/db/<id>/...` with or without
+  `/t/<token>/`, answer 404, as for an instance that does not exist.
+
+`AUTH_TOKEN` reaches every instance. The instances are set when the token is
+created; to change them, create a new token and revoke the old one.
+
+Grants follow the instance ID: editing an instance's name, notes or connection
+string keeps them. Deleting an instance removes it from every token, and an
+instance created later under the same ID is reached by no limited token until
+you create one for it. A token whose instances were all deleted reaches none,
+and the UI marks it **No instances**; it never falls back to every instance.
+
+Instances from the environment (`DB_<ID>_URL`) can be chosen too. Removing the
+variable leaves their grants in place: tokens reach the instance again when it
+comes back under the same ID, unless an instance was created under that ID
+through the UI or the API in the meantime, which clears them.
+
+The limit applies to MCP routes. The management API, the UI's schema browser
+included, shows every instance to whoever holds the admin token.
 
 A fresh store with no tokens or `AUTH_TOKEN` allows anonymous MCP access. Once
 tokens have been created, revoking the last token does not reopen anonymous access.
@@ -382,8 +416,9 @@ A client presents the token in one of three ways:
 
 An address that carries a token is as secret as the token:
 
-- Whoever has the address can call the tools the token allows. If it leaks,
-  revoke the token in the UI and create a new one.
+- Whoever has the address can call the tools the token allows, on the
+  instances it reaches; limit each token to the instances its client needs. If
+  it leaks, revoke the token in the UI and create a new one.
 - `serve` speaks plain HTTP. For access from other hosts, put it behind a TLS
   reverse proxy (HTTPS) or a VPN.
 - `serve` does not log the path or query of an MCP request, but reverse proxies,
@@ -447,7 +482,8 @@ Clients that support only the legacy SSE transport use
 
 Gateway calls require `instance` for all database tools below. Fixed-instance
 endpoints omit it. `list_instances()` is available only on the gateway and returns
-instance IDs, names, memos and `dialect` without credentials; MySQL- and
+the IDs, names, memos and `dialect` of the instances the caller's token reaches,
+without credentials; MySQL- and
 PostgreSQL-derived engines also report `compatible_with` (`"MySQL"` or
 `"PostgreSQL"`). Gateway `query` and `execute` descriptions tell the model to
 write SQL in the dialect `list_instances` reports for the target instance.
@@ -541,6 +577,8 @@ Arguments:
 The `query` tool includes a read-oriented SQL guardrail, but it is not a complete security boundary. Use database users with the least privileges required for your deployment.
 
 The admin token protects the management API; `AUTH_TOKEN` and UI-created tokens protect MCP endpoints only. All of them travel over plain HTTP, so reach the server from another host only through TLS (a reverse proxy or a VPN) or on a trusted network.
+
+Limit each MCP token to the instances its client needs, so that a leaked token or address exposes those alone.
 
 ## Design
 

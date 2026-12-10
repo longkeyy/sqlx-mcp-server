@@ -137,7 +137,8 @@ lets an orchestrator keep the container up while an operator repairs a DSN.
 | `/api/...` | admin token | Management API used by the UI |
 | `/` | none | Embedded management UI |
 
-The unified gateway serves every instance. It provides `list_instances`, and
+The unified gateway serves every instance the caller's token reaches. It
+provides `list_instances`, and
 its `query`, `execute`, `list_objects` and `describe_object` tools require an
 `instance` argument. It has no default instance, so a call never lands on a
 database the client did not name. A `/db/{id}/...` endpoint is bound to one
@@ -242,8 +243,8 @@ with it and drops the replies to requests still in flight.
 | Situation | Result |
 |---|---|
 | No database configured | `serve` starts; `list_instances` returns an empty list |
-| Unknown `{id}` under `/db/` | 404 |
-| Gateway call without `instance`, or naming an unknown one | tool error |
+| Unknown `{id}` under `/db/`, or one the token does not reach | 404, the same for both |
+| Gateway call without `instance`, or naming an unknown one or one the token does not reach | tool error |
 | Instance deleted while a session is open | that session's tool calls fail with a tool error |
 | Invalid DSN or unreachable database | tool error `instance "x" is unavailable: ...` for calls that target it; other instances are unaffected |
 | Token store unavailable | 503 on MCP routes |
@@ -266,8 +267,8 @@ that passed authentication see these errors.
 `0600`:
 
 - `instances.sqlite`: instances created in the UI and the saved default.
-- `tokens.sqlite`: token digests (never the tokens themselves) and whether
-  authentication has been turned on.
+- `tokens.sqlite`: token digests (never the tokens themselves), the instances
+  each token reaches, and whether authentication has been turned on.
 - `admin-token`: the generated admin token, in plain text so that you can
   read it. `serve` does not create it while `ADMIN_TOKEN` or `--admin-token` is
   set, and ignores one generated earlier, which works again once the setting
@@ -308,7 +309,8 @@ Deleting `admin-token` makes the next start generate a new admin token.
   the same origin can read it.
 - Neither the admin token nor MCP tokens are encrypted in transit; `serve`
   speaks plain HTTP. Use a TLS reverse proxy or a VPN for remote access.
-- A token can reach every instance.
+- A token's instances are set when it is created. To change them, create a
+  new token and revoke the old one.
 - The path form and `?token=` put the credential in the address. Reverse
   proxies, APM agents and access logs in front of `serve` can record it, and
   it lands in client configuration files and shell history. Redact `/t/*` and
@@ -319,13 +321,23 @@ Deleting `admin-token` makes the next start generate a new admin token.
 
 `runManagedServe` (`cmd/sql-mcp/management.go`) opens the stores, loads the
 admin token with `adminauth.Load`, opens the listener and handles shutdown.
+`openStores` opens both stores and links them: the token store checks the
+instances of a new token against the instance manager's list, environment
+instances included, and the instance manager calls `auth.ForgetInstance`
+inside the transaction that creates or deletes an instance, so the change
+commits only once the token store has dropped the grants held under its ID.
 The routes are assembled by two helpers that the tests use as well:
 
 - `newManagedRouter(manager, auth)` builds the `routing.Router` over the
   instance manager. Its authorizer runs `auth.Authorize` on every tool call
-  with the token that either middleware put in the request context, and
-  `routing.WithBasePath` hands it `tokens.PathPrefix`, so SSE streams opened
-  under `/t/<token>/` announce their message endpoint there.
+  with the target instance and the token that either middleware put in the
+  request context, before the instance is looked up. Its scope,
+  `auth.Scope`, is read once per `list_instances` call to filter the list,
+  and once per request to a fixed route, which answers 404 for an instance
+  the token does not reach, exactly as for a missing one, and 503 when the
+  token store fails. `routing.WithBasePath` hands it `tokens.PathPrefix`, so
+  SSE streams opened under `/t/<token>/` announce their message endpoint
+  there.
 - `newManagedHandler(manager, auth, router, guard)` builds the `ServeMux`. It
   also returns the function that shutdown calls to cancel the GET requests in
   flight, which ends the long-lived streams. It mounts:
