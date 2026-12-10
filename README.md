@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/longkeyy/sqlx-mcp-server/actions/workflows/ci.yml/badge.svg)](https://github.com/longkeyy/sqlx-mcp-server/actions/workflows/ci.yml)
 
-A Model Context Protocol (MCP) server that exposes SQL databases as MCP tools. It supports MySQL-compatible, PostgreSQL-compatible, SQLite, SQL Server, and ClickHouse databases, with Streamable HTTP, SSE, and stdio transports.
+A Model Context Protocol (MCP) server that exposes SQL databases as MCP tools. It supports MySQL-compatible, PostgreSQL-compatible, SQLite, SQL Server, and ClickHouse databases, with Streamable HTTP and stdio transports, and legacy SSE for older clients.
 
 The SQLite driver is `modernc.org/sqlite`, so SQLite builds can run with `CGO_ENABLED=0` for simpler cross-compilation and container builds.
 
@@ -14,8 +14,8 @@ The SQLite driver is `modernc.org/sqlite`, so SQLite builds can run with `CGO_EN
 - Paginated object discovery with rule-based grouping of suspected shard tables.
 - Supports MySQL, MariaDB, Percona, TiDB, OceanBase, Apache Doris, StarRocks, PostgreSQL, CockroachDB, Greenplum, openGauss, MogDB, SQLite, SQL Server, and ClickHouse DSNs.
 - Provides `query`, `execute`, `list_objects`, and `describe_object` tools.
-- Supports Streamable HTTP at `/mcp`.
-- Supports SSE at `/sse` plus `/message`.
+- Supports Streamable HTTP at `/mcp`, in the 2026-07-28 protocol (no handshake) and in the handshake versions 2024-11-05 to 2025-11-25.
+- Keeps SSE at `/sse` plus `/message` for older clients. The MCP specification deprecated HTTP+SSE in 2025-03-26, and its 2026-07-28 version lists only stdio and Streamable HTTP.
 - Supports multiple databases in one process with routes such as `/db/reporting/mcp`.
 - Docker-friendly environment variable configuration.
 - Per-database `database/sql` connection pools.
@@ -65,6 +65,11 @@ Omit `--instance` to use the saved default when no static DSN is configured.
 The default `data/instances.sqlite`, when present, is discovered automatically.
 No subcommand defaults to stdio. Explicit `stdio` ignores `LISTEN`; legacy
 `--listen`/`LISTEN` startup remains supported with a migration notice.
+
+A stdio client keeps stdin open while it waits for replies. When stdin ends, the
+server exits and cancels the tool calls still running, so their replies are lost.
+A script that pipes in a fixed list of requests must keep stdin open until the
+replies have arrived, or a slow query can fail with `context canceled`.
 
 `make release` builds embedded-UI binaries for the configured target platforms.
 See [management and build details](docs/management-ui.md).
@@ -156,6 +161,7 @@ cp .env.example .env
 | `--listen` | `LISTEN` | `127.0.0.1:8088` in `serve` | Network address; explicit `stdio` never opens a listener. |
 | `--auth-token` | `AUTH_TOKEN` | empty | Legacy execute-enabled MCP token; persisted token policy still applies when empty. |
 | `--admin-token` | `ADMIN_TOKEN` | generated in `serve` | Management API token: at least 16 visible ASCII characters, other than `AUTH_TOKEN`. When empty, `serve` uses `<data-dir>/admin-token`, generating it on first start. |
+| `--allowed-hosts` | `ALLOWED_HOSTS` | empty | `Host` header values, comma-separated, that the MCP routes of `serve` accept besides loopback names. See [Reverse proxy](#reverse-proxy). |
 | `--data-dir` | `DATA_DIR` | `data` in `serve` | Persistent management stores. |
 | `--instance` | none | saved/static default | Explicit stdio instance ID. |
 
@@ -236,20 +242,51 @@ Routes:
 /db/app/mcp             -> app database, Streamable HTTP
 /db/reporting/mcp       -> reporting database, Streamable HTTP
 
-/sse                    -> multi-instance gateway, SSE stream
-/message                -> multi-instance gateway, SSE message endpoint
-/db/app/sse             -> app database, SSE stream
-/db/app/message         -> app database, SSE message endpoint
+/sse                    -> multi-instance gateway, legacy SSE stream
+/message                -> multi-instance gateway, legacy SSE message endpoint
+/db/app/sse             -> app database, legacy SSE stream
+/db/app/message         -> app database, legacy SSE message endpoint
 ```
 
 Every MCP route is also served under `/t/<token>/`, for clients that take only
 an address: `/t/<token>/db/app/mcp`. See [MCP tokens](#mcp-tokens).
 
-Use `serve` to expose UI, Streamable HTTP and SSE on the same port. The gateway
+Use `serve` to expose UI, Streamable HTTP and legacy SSE on the same port. The gateway
 provides `list_instances`; `query`, `execute`, `list_objects`, and
 `describe_object` require an `instance` argument. Fixed `/db/{id}/...` endpoints
 omit that argument and reject it if supplied. Changing the default never
 retargets gateway calls.
+
+### Protocol versions
+
+Every Streamable HTTP route, and stdio, answers two generations of the protocol
+at the same address. The client chooses by its first request.
+
+- **2026-07-28** has no handshake and no session. Each request carries the
+  protocol version, the client's name and its capabilities in `params._meta`,
+  and repeats its method in the `Mcp-Method` header, plus the tool name in
+  `Mcp-Name` for `tools/call`, next to `MCP-Protocol-Version: 2026-07-28`.
+  `server/discover` lists the versions the server speaks. A request whose
+  headers disagree with its body is refused with HTTP 400 and the JSON-RPC
+  error `-32020`.
+- **2024-11-05 to 2025-11-25** start with `initialize`. On Streamable HTTP its
+  reply carries an `Mcp-Session-Id` header that the client sends back.
+
+Tokens, the instances a token reaches and `ALLOWED_HOSTS` apply to both in the
+same way. A 2026-07-28 request that lists the gateway's tools:
+
+```bash
+curl -X POST http://127.0.0.1:8088/mcp \
+  -H "Authorization: Bearer $SQL_MCP_AUTH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/list" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"curl","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+The legacy SSE routes work as before: the client opens the stream and posts to
+the URL its `endpoint` event names.
 
 UI-created instances persist in the data directory. CLI/environment instances
 are shown as external and cannot be edited through the UI.
@@ -446,6 +483,58 @@ An address that carries a token is as secret as the token:
 - Addresses also end up in client configuration files and shell history; keep
   those private.
 
+### Reverse proxy
+
+Behind a reverse proxy, two settings have to agree on the public host name:
+
+- **The proxy forwards the public `Host`.** The management API compares a
+  browser's `Origin` with the request's `Host`, so a proxy that rewrites the
+  `Host` to the upstream address breaks the UI's writes.
+- **`ALLOWED_HOSTS` names it.** The MCP routes (`/mcp`, `/sse`, `/message`,
+  `/db/...`, and the same routes under `/t/<token>/`) check the `Host` of
+  requests, as a defence against DNS rebinding: a web page can point its own
+  domain at `127.0.0.1` and so send a visitor's browser to a server on their
+  machine, but the `Host` it sends names that domain.
+  - Without `ALLOWED_HOSTS`, a request that reaches `serve` on a loopback
+    address must carry a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`);
+    any other gets `403 Forbidden: invalid Host header "..."`. A proxy on the
+    same machine that connects to `127.0.0.1` sends such requests. A request
+    that arrives on another address, such as a container's, is not checked.
+  - With `ALLOWED_HOSTS`, every request needs a loopback `Host` or a listed
+    one, whatever address it arrives on. Name every host your clients use,
+    an IP address included.
+
+`ALLOWED_HOSTS` is a comma-separated list of host names or IP addresses, each
+with an optional port. An entry without a port matches that host on any port;
+one with a port, such as `mcp.example.com:8443` or `[2001:db8::1]:8088`,
+matches only that port. Case is ignored. An entry with a scheme, a path,
+credentials, a wildcard or a space stops `serve` with a configuration error
+that does not repeat the value. `/healthz`, `/api/...` and the UI do not check
+the `Host`.
+
+```env
+ALLOWED_HOSTS=mcp.example.com
+```
+
+nginx on the same machine:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name mcp.example.com;
+    # ssl_certificate and ssl_certificate_key go here.
+
+    location / {
+        proxy_pass http://127.0.0.1:8088;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;    # streamed replies and SSE
+        proxy_read_timeout 1h;  # long-lived GET streams
+    }
+}
+```
+
 ### Client Examples
 
 Codex:
@@ -495,7 +584,8 @@ names vary between clients):
 ```
 
 Clients that support only the legacy SSE transport use
-`http://127.0.0.1:8088/t/change-me/db/app/sse` instead.
+`http://127.0.0.1:8088/t/change-me/db/app/sse` instead. Prefer Streamable HTTP
+wherever the client has it.
 
 ## MCP Tools
 

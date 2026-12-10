@@ -102,7 +102,15 @@ performs these steps in order:
   startup, and an unreachable database is a startup failure (exit 1): a stdio
   client has no other route and must not receive a silent empty server.
 - Returns 0 on EOF of stdin or when the context (SIGINT/SIGTERM) is cancelled;
-  database pools are closed on the way out.
+  database pools are closed on the way out. The end of input also cancels the
+  tool calls still running (mcp-go does so and offers no way to turn it off),
+  so their replies are lost. A client that waits for its replies is not
+  affected. A script that pipes in a fixed list of requests must keep stdin
+  open until the replies have arrived, or a slow query can fail with
+  `context canceled`.
+- Answers both generations of the protocol, as the HTTP routes do: the
+  `initialize` handshake of 2024-11-05 to 2025-11-25, or 2026-07-28 requests
+  that carry their version in `_meta` and need no handshake.
 
 ### serve
 
@@ -145,14 +153,31 @@ database the client did not name. A `/db/{id}/...` endpoint is bound to one
 instance: its tools take no `instance` argument, reject one if supplied, and
 their descriptions name the database and its dialect.
 
+The SSE routes are for older clients: the MCP specification deprecated HTTP+SSE
+in 2025-03-26, and its 2026-07-28 version lists only stdio and Streamable HTTP.
+
 Instances come from the environment and from the instance store. Every tool
 call looks its instance up again, so instances added, edited or deleted in the
 UI take effect without a restart, including in sessions that are already open.
 
-Streamable HTTP follows mcp-go's session rules: `initialize` issues an
-`Mcp-Session-Id` header that clients must echo on later POSTs. Over SSE, the
-`endpoint` event names the URL to POST messages to. It carries the query string
-of the SSE request, so a `?token=` credential reaches the message endpoint too.
+Streamable HTTP answers two generations of the protocol at the same address,
+and the client chooses by its first request:
+
+- 2026-07-28 has no handshake and no session. Every request carries the
+  protocol version, the client and its capabilities in `params._meta`, and
+  repeats its method in an `Mcp-Method` header, plus the tool in `Mcp-Name`
+  for `tools/call`, next to `MCP-Protocol-Version`. `server/discover` lists
+  the versions the server speaks. A request whose headers disagree with its
+  body gets HTTP 400 and the JSON-RPC error `-32020` before any tool runs.
+  No `Mcp-Session-Id` is issued.
+- 2024-11-05 to 2025-11-25 follow mcp-go's session rules: `initialize` issues
+  an `Mcp-Session-Id` header that clients must echo on later POSTs.
+
+Tokens and the instances a token reaches are checked the same way in both.
+
+SSE is always session-based: the `endpoint` event names the URL, with the
+session id, to POST messages to. It carries the query string of the SSE
+request, so a `?token=` credential reaches the message endpoint too.
 A stream opened under `/t/<token>/` names its message endpoint under the same
 prefix, encoded as the client sent it, so the token in the path reaches the
 message endpoint as well.
@@ -196,6 +221,36 @@ Both treat the token alike:
 
 `/healthz`, `/api/...` and the UI are outside these middlewares. MCP tokens do
 not open the management API.
+
+### Host header
+
+The router passes `ALLOWED_HOSTS` to every MCP transport (unified and fixed
+Streamable HTTP, SSE and its message endpoint), and mcp-go applies it as
+protection against DNS rebinding. The check runs behind the token check, so a
+missing or wrong token still gets 401 first. `/healthz`, `/api/...` and the
+UI do not check the `Host`.
+
+- Without `ALLOWED_HOSTS`: a request that arrives on a loopback address needs a
+  loopback `Host` (`localhost`, an address of 127.0.0.0/8, `::1`) and gets
+  `403 Forbidden: invalid Host header "..."` otherwise. A request that arrives
+  on another address is not checked, so a container with a published port, or
+  a server bound to a LAN address, needs no setting. A reverse proxy on the
+  same machine that connects to `127.0.0.1` and forwards the public `Host`
+  does need one: its requests arrive on the loopback address.
+- With `ALLOWED_HOSTS` or `--allowed-hosts`: every request, on whatever
+  address, needs a loopback `Host` or one of the listed hosts. Loopback names
+  are always accepted; name every other host the clients use, IP addresses
+  included.
+
+The value is a comma-separated list of host names or IP addresses, each with
+an optional port (IPv6 in brackets with a port: `[2001:db8::1]:8088`). An entry
+without a port matches that host on any port; one with a port matches only
+that port, and a `Host` without a port also matches an entry for port 80 or
+443. Case is ignored and IP addresses compare by value. Blank entries are
+skipped. An entry with a scheme, a path, credentials, a wildcard or a space is
+a configuration error (exit 2) that names the setting and never the value.
+Only `serve` reads the setting; `stdio` has no listener, so a shared `.env`
+with a bad value cannot stop it. `serve` logs the list at startup.
 
 ### Admin token
 
@@ -248,6 +303,7 @@ with it and drops the replies to requests still in flight.
 | Instance deleted while a session is open | that session's tool calls fail with a tool error |
 | Invalid DSN or unreachable database | tool error `instance "x" is unavailable: ...` for calls that target it; other instances are unaffected |
 | Token store unavailable | 503 on MCP routes |
+| `Host` not accepted on an MCP route (see [Host header](#host-header)) | 403 `invalid Host header` |
 | `/t/` path without a token, or with nothing after it | 404 |
 | Missing or wrong admin token | 401 on `/api/...` |
 | Any of the above | `/healthz` → 200 |
