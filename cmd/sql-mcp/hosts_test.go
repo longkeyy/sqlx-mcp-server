@@ -111,3 +111,51 @@ func TestRunServeKeepsTheDefaultHostProtection(t *testing.T) {
 		t.Fatalf("exit code=%d, want %d", code, exitOK)
 	}
 }
+
+// The token check wraps the router, so a caller without a valid token learns
+// nothing about the Host rules: a wrong or missing token is a 401 whatever the
+// Host says, and only a caller that holds a token reaches the 403.
+func TestRunServeChecksTheTokenBeforeTheHost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra []string
+	}{
+		{"default protection", nil},
+		{"with an allow-list", []string{"--allowed-hosts", "mcp.example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := randomToken(t)
+			args := append([]string{"serve", "--listen", "127.0.0.1:0", "--dsn", sqliteDSN(t, "hosts-marker"),
+				"--auth-token", token, "--data-dir", t.TempDir()}, tc.extra...)
+			server, _, stop := startServe(t, args, nil)
+
+			for _, probe := range []struct {
+				name  string
+				path  string
+				token string // the Authorization header; "" sends none
+				host  string
+				want  int
+			}{
+				{"no token, foreign Host", "/mcp", "", "evil.example", http.StatusUnauthorized},
+				{"wrong token, foreign Host", "/mcp", "not-the-token", "evil.example", http.StatusUnauthorized},
+				{"wrong token, loopback Host", "/mcp", "not-the-token", "", http.StatusUnauthorized},
+				{"token, foreign Host", "/mcp", token, "evil.example", http.StatusForbidden},
+				{"token, loopback Host", "/mcp", token, "", http.StatusOK},
+				{"fixed endpoint: token, loopback Host", "/db/default/mcp", token, "", http.StatusOK},
+				{"fixed endpoint: token, foreign Host", "/db/default/mcp", token, "evil.example", http.StatusForbidden},
+				{"fixed endpoint: wrong token, foreign Host", "/db/default/mcp", "not-the-token", "evil.example", http.StatusUnauthorized},
+				{"path token, foreign Host", "/t/" + token + "/mcp", "", "evil.example", http.StatusForbidden},
+				{"wrong path token, foreign Host", "/t/not-the-token/mcp", "", "evil.example", http.StatusUnauthorized},
+				{"path token, loopback Host", "/t/" + token + "/mcp", "", "", http.StatusOK},
+			} {
+				got := statusWithHost(t, server, http.MethodPost, probe.path, probe.token, probe.host, initializeBody(t))
+				if got != probe.want {
+					t.Errorf("%s: POST %s with Host %q: status %d, want %d", probe.name, probe.path, probe.host, got, probe.want)
+				}
+			}
+			if code := stop(); code != exitOK {
+				t.Fatalf("exit code=%d, want %d", code, exitOK)
+			}
+		})
+	}
+}
