@@ -185,6 +185,9 @@ func decodeCreateRequest(w http.ResponseWriter, r *http.Request) (createRequest,
 	}
 	var req createRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	// A token without "instances" reaches every instance, so a misspelled
+	// field must fail the request instead of being ignored.
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
 		return createRequest{}, decodeErrorStatus(err), decodeError(err)
 	}
@@ -217,9 +220,25 @@ func decodeError(err error) error {
 		return fmt.Errorf("field %q has an invalid type", typeErr.Field)
 	case errors.As(err, &typeErr):
 		return errors.New("request body must be a JSON object")
+	case strings.HasPrefix(err.Error(), unknownFieldPrefix):
+		return fmt.Errorf("unknown field %s", clipQuoted(strings.TrimPrefix(err.Error(), unknownFieldPrefix)))
 	default:
 		return errors.New("request body must be a single valid JSON object")
 	}
+}
+
+// unknownFieldPrefix starts the error Decoder.DisallowUnknownFields returns,
+// which has no type to match on.
+const unknownFieldPrefix = "json: unknown field "
+
+// clipQuoted shortens a quoted field name so a long one is not echoed back
+// whole.
+func clipQuoted(quoted string) string {
+	const limit = 64
+	if len(quoted) <= limit {
+		return quoted
+	}
+	return quoted[:limit] + `..."`
 }
 
 // mediaType extracts the lower-case media type without parameters.

@@ -3,6 +3,7 @@ package tokens
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -379,5 +380,56 @@ func TestHandlerRejectsBadInstanceScopes(t *testing.T) {
 	resp, body := apiRequest(t, srv, http.MethodPost, "/api/tokens", map[string]any{"name": "agent", "instances": nil})
 	if resp.StatusCode != http.StatusCreated || body["all_instances"] != true {
 		t.Fatalf("instances null = %d %v, want a token for all instances", resp.StatusCode, body)
+	}
+}
+
+// Leaving out "instances" grants every instance, so a misspelled field must
+// not be ignored: it would turn the one field that limits a token into the
+// widest token.
+func TestHandlerRejectsUnknownFields(t *testing.T) {
+	manager := openScopedManager(t, "app")
+	srv := httptest.NewServer(manager.Handler())
+	defer srv.Close()
+
+	for field, body := range map[string]string{
+		"instance":          `{"name":"agent","instance":["app"]}`,
+		"instance_ids":      `{"name":"agent","instance_ids":["app"]}`,
+		"allowed_instances": `{"name":"agent","allowed_instances":["app"]}`,
+		"allow_executes":    `{"name":"agent","allow_executes":true}`,
+	} {
+		resp, got := apiRequest(t, srv, http.MethodPost, "/api/tokens", json.RawMessage(body))
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, body %v; want 400", field, resp.StatusCode, got)
+			continue
+		}
+		message, _ := got["error"].(string)
+		if !strings.Contains(message, "unknown field") {
+			t.Errorf("%s: error = %q, want it to say the field is unknown", field, message)
+		}
+	}
+
+	// A field that is spelled right is still read.
+	resp, got := apiRequest(t, srv, http.MethodPost, "/api/tokens", json.RawMessage(`{"name":"agent","instances":["app"]}`))
+	if resp.StatusCode != http.StatusCreated || got["all_instances"] != false {
+		t.Fatalf("known fields = %d %v, want a token limited to app", resp.StatusCode, got)
+	}
+
+	resp, got = apiRequest(t, srv, http.MethodGet, "/api/tokens", nil)
+	listed, _ := got["tokens"].([]any)
+	if resp.StatusCode != http.StatusOK || len(listed) != 1 {
+		t.Fatalf("a rejected request created a token: %d %v", resp.StatusCode, got)
+	}
+}
+
+func TestHandlerClipsLongUnknownFieldNames(t *testing.T) {
+	manager := openScopedManager(t, "app")
+	srv := httptest.NewServer(manager.Handler())
+	defer srv.Close()
+
+	body := `{"name":"agent","` + strings.Repeat("x", 5000) + `":1}`
+	resp, got := apiRequest(t, srv, http.MethodPost, "/api/tokens", json.RawMessage(body))
+	message, _ := got["error"].(string)
+	if resp.StatusCode != http.StatusBadRequest || !strings.HasPrefix(message, "unknown field ") || len(message) > 100 {
+		t.Fatalf("long field name = %d %q, want 400 and a short message", resp.StatusCode, message)
 	}
 }
