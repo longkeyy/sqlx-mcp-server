@@ -269,15 +269,16 @@ func Usage(w io.Writer) {
 Usage:
   sql-mcp [flags]           Run MCP over stdin/stdout (default)
   sql-mcp stdio [flags]     Run MCP over stdin/stdout; ignores LISTEN
-  sql-mcp serve [flags]     Run the HTTP/SSE server
+  sql-mcp serve [flags]     Run the HTTP server: management UI, API and MCP
   sql-mcp help              Show this help
 
 Flags:
   --dsn string          Database DSN (default: DB_URL, or DB_{ID}_URL)
   --name string         Instance display name (default: DB_NAME)
+  --instance string     Instance ID to serve over stdio (default: the configured or saved default)
   --listen string       HTTP listen address for serve (default: LISTEN, then %s)
-  --data-dir string     Directory for persistent management data (default: DATA_DIR)
-  --auth-token string   HTTP/SSE bearer token (default: AUTH_TOKEN)
+  --data-dir string     Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
+  --auth-token string   Legacy MCP token with execute permission (default: AUTH_TOKEN)
 
 Environment:
   DB_URL, DB_NAME, DB_MEMO, DEFAULT_DB
@@ -290,19 +291,22 @@ Exit status:
   1  runtime failure while serving
   2  invalid command line or environment configuration
 
-Routes:
+Routes (serve):
   GET  /healthz         Liveness probe; always 200 while the process is up
-  POST /mcp             Streamable HTTP MCP endpoint (default instance)
-  GET  /sse             Legacy SSE MCP endpoint (default instance)
-  POST /message         Legacy SSE message endpoint (default instance)
-  POST /db/{id}/mcp     Streamable HTTP MCP endpoint for one instance
-  GET  /db/{id}/sse     Legacy SSE MCP endpoint for one instance
-  POST /db/{id}/message Legacy SSE message endpoint for one instance
+  POST /mcp             Streamable HTTP MCP, unified gateway (tools name an instance)
+  GET  /sse             Legacy SSE MCP, unified gateway
+  POST /message         Legacy SSE message endpoint, unified gateway
+  POST /db/{id}/mcp     Streamable HTTP MCP bound to one instance
+  GET  /db/{id}/sse     Legacy SSE MCP bound to one instance
+  POST /db/{id}/message Legacy SSE message endpoint bound to one instance
+       /api/...         Management API used by the UI
+       /                Management UI
 
 Notes:
   A listen address without a subcommand keeps the legacy HTTP startup and
-  logs a migration notice. Bare "sql-mcp" starts stdio and requires a database DSN.
-  "sql-mcp serve" may start with no configured database; /healthz still reports
-  liveness while MCP routes answer 503 until an instance becomes available.
+  logs a migration notice. Bare "sql-mcp" starts stdio and needs a database:
+  a DSN, or an instance saved in the data directory.
+  "sql-mcp serve" may start with no configured database; add instances in the
+  UI. Unknown /db/{id} routes answer 404.
 `, DefaultServeListen)
 }

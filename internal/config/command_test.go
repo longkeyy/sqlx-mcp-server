@@ -285,9 +285,16 @@ func TestUsageMentionsCommandsAndRoutes(t *testing.T) {
 	var out strings.Builder
 	Usage(&out)
 	text := out.String()
-	for _, want := range []string{"sql-mcp serve", "sql-mcp stdio", "--data-dir", "/healthz", "/mcp", "/sse", "/message", "/db/{id}/mcp", DefaultServeListen} {
+	for _, want := range []string{"sql-mcp serve", "sql-mcp stdio", "--data-dir", "--instance", "/healthz", "/mcp", "/sse", "/message", "/db/{id}/mcp", "/api/", "unified gateway", DefaultServeListen} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("usage text is missing %q", want)
+		}
+	}
+	// serve no longer binds /mcp to a default instance or answers 503 when no
+	// database is configured; the help must not promise either.
+	for _, stale := range []string{"(default instance)", "answer 503"} {
+		if strings.Contains(text, stale) {
+			t.Fatalf("usage text still describes the removed static serve: %q", stale)
 		}
 	}
 }
