@@ -76,6 +76,15 @@ type mcpClient struct {
 	path      string
 	token     string
 	sessionID string
+	// version is the protocol version the client speaks; "" means 2025-03-26.
+	version string
+}
+
+func (c *mcpClient) protocolVersion() string {
+	if c.version != "" {
+		return c.version
+	}
+	return "2025-03-26"
 }
 
 func (c *mcpClient) call(t *testing.T, method string, params any) map[string]any {
@@ -85,6 +94,7 @@ func (c *mcpClient) call(t *testing.T, method string, params any) map[string]any
 		t.Fatal(err)
 	}
 	headers := mcpHeaders(c.token)
+	headers["MCP-Protocol-Version"] = c.protocolVersion()
 	if c.sessionID != "" {
 		headers["Mcp-Session-Id"] = c.sessionID
 	}
@@ -122,7 +132,7 @@ func firstSSEData(body []byte) []byte {
 func (c *mcpClient) initialize(t *testing.T) {
 	t.Helper()
 	response := c.call(t, "initialize", map[string]any{
-		"protocolVersion": "2025-03-26",
+		"protocolVersion": c.protocolVersion(),
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "cmd-test", "version": "1"},
 	})

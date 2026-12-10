@@ -142,7 +142,42 @@ const stdioResponseCount = 3
 // to a slow call.
 func runStdioSession(t *testing.T, args []string, env map[string]string, query string) runResult {
 	t.Helper()
-	requests := stdioRequests(t, query)
+	return runStdioMessages(t, args, env, stdioRequests(t, query), stdioResponseCount)
+}
+
+// modernStdioRequests builds the 2026-07-28 counterpart of stdioRequests: no
+// initialize and no initialized notification, every request carries the
+// protocol version, the client and its capabilities in params._meta.
+func modernStdioRequests(t *testing.T, query string) io.Reader {
+	t.Helper()
+	meta := map[string]any{
+		"io.modelcontextprotocol/protocolVersion":    "2026-07-28",
+		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "cmd-test", "version": "1"},
+		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+	}
+	messages := []map[string]any{
+		{"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": map[string]any{"_meta": meta}},
+		{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{"_meta": meta}},
+		{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{
+			"name": "query", "arguments": map[string]any{"sql": query}, "_meta": meta,
+		}},
+	}
+	var input bytes.Buffer
+	for _, message := range messages {
+		encoded, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.Write(encoded)
+		input.WriteByte('\n')
+	}
+	return &input
+}
+
+// runStdioMessages runs a stdio server on the given requests and keeps its
+// stdin open until the wanted number of responses arrived.
+func runStdioMessages(t *testing.T, args []string, env map[string]string, requests io.Reader, wantResponses int) runResult {
+	t.Helper()
 	stdin, input := io.Pipe()
 	var stdout, stderr lockedBuffer
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -158,9 +193,9 @@ func runStdioSession(t *testing.T, args []string, env map[string]string, query s
 	go func() { _, _ = io.Copy(input, requests) }()
 
 	code, ended := 0, false
-	for deadline := time.Now().Add(15 * time.Second); !ended && countStdioResponses(stdout.String()) < stdioResponseCount; {
+	for deadline := time.Now().Add(15 * time.Second); !ended && countStdioResponses(stdout.String()) < wantResponses; {
 		if time.Now().After(deadline) {
-			t.Fatalf("got %d of %d stdio responses (stderr=%s)", countStdioResponses(stdout.String()), stdioResponseCount, stderr.String())
+			t.Fatalf("got %d of %d stdio responses (stderr=%s)", countStdioResponses(stdout.String()), wantResponses, stderr.String())
 		}
 		select {
 		case code = <-finished:
@@ -302,6 +337,29 @@ func TestRunStdioWithStaticDSN(t *testing.T) {
 	}
 	if strings.Contains(result.stderr, "Using data directory") {
 		t.Fatalf("static stdio opened a management store: %q", result.stderr)
+	}
+}
+
+// stdio answers 2026-07-28 requests as well: no handshake, the protocol
+// version in each request's _meta.
+func TestRunStdioServesTheModernProtocol(t *testing.T) {
+	result := runStdioMessages(t, []string{"stdio", "--dsn", sqliteDSN(t, "stdio-marker")}, nil,
+		modernStdioRequests(t, "SELECT value FROM marker"), 3)
+	if result.code != exitOK {
+		t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
+	}
+
+	responses := parseStdioResponses(t, result.stdout)
+	discovered, _ := responses[1]["result"].(map[string]any)
+	if versions := fmt.Sprint(discovered["supportedVersions"]); !strings.Contains(versions, "2026-07-28") {
+		t.Fatalf("server/discover = %v, want 2026-07-28 among the supported versions", responses[1])
+	}
+	listed, _ := responses[2]["result"].(map[string]any)
+	if tools, _ := listed["tools"].([]any); len(tools) == 0 {
+		t.Fatalf("tools/list = %v, want tools", responses[2])
+	}
+	if text := toolText(responses, 3); !strings.Contains(text, "stdio-marker") {
+		t.Fatalf("query = %v, want the fixture marker", responses[3])
 	}
 }
 
