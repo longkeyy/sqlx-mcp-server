@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -155,6 +156,72 @@ func TestManagedHandlerRequiresTokenOnMCPRoutes(t *testing.T) {
 	client := &mcpClient{handler: handler, path: "/db/app/mcp", token: token}
 	client.initialize(t)
 	assertMarker(t, client, "app-marker")
+}
+
+// TestManagedHandlerServesTheManagementAPI drives the /api routes through the
+// handler serve mounts: the instance and token APIs, metadata read through the
+// router, and the JSON 404 for unknown endpoints.
+func TestManagedHandlerServesTheManagementAPI(t *testing.T) {
+	handler, _ := newTestManagedHandler(t, "", markerDatabase(t, "app"))
+
+	var list struct {
+		Instances []struct {
+			ID string `json:"id"`
+		} `json:"instances"`
+	}
+	decodeAPIResponse(t, handler, "/api/instances", &list)
+	if len(list.Instances) != 1 || list.Instances[0].ID != "app" {
+		t.Fatalf("instances = %+v, want the app database", list.Instances)
+	}
+
+	var objects struct {
+		Objects []struct {
+			Name string `json:"name"`
+		} `json:"objects"`
+	}
+	decodeAPIResponse(t, handler, "/api/instances/app/objects", &objects)
+	if len(objects.Objects) != 1 || objects.Objects[0].Name != "marker" {
+		t.Fatalf("objects = %+v, want the marker table", objects.Objects)
+	}
+	var described map[string]any
+	decodeAPIResponse(t, handler, "/api/instances/app/objects/describe?object_name=marker", &described)
+	if !strings.Contains(fmt.Sprint(described), "value") {
+		t.Fatalf("describe did not return the marker columns: %v", described)
+	}
+
+	var tokenList map[string]any
+	decodeAPIResponse(t, handler, "/api/tokens", &tokenList)
+
+	for _, path := range []string{"/api/", "/api/nope", "/api/instances/app/nope"} {
+		resp := doRequest(t, handler, http.MethodGet, path, nil, nil)
+		if resp.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status=%d, want 404", path, resp.Code)
+		}
+		if contentType := resp.Header().Get("Content-Type"); !strings.HasPrefix(contentType, "application/json") {
+			t.Fatalf("GET %s content type = %q, want JSON", path, contentType)
+		}
+		var body struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil || body.Error == "" {
+			t.Fatalf("GET %s body is not a JSON error: %q (%v)", path, resp.Body.String(), err)
+		}
+	}
+}
+
+// decodeAPIResponse GETs path, requires 200 with a JSON body and decodes it.
+func decodeAPIResponse(t *testing.T, handler http.Handler, path string, target any) {
+	t.Helper()
+	resp := doRequest(t, handler, http.MethodGet, path, nil, nil)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("GET %s status=%d body=%s", path, resp.Code, resp.Body.String())
+	}
+	if contentType := resp.Header().Get("Content-Type"); !strings.HasPrefix(contentType, "application/json") {
+		t.Fatalf("GET %s content type = %q, want JSON", path, contentType)
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), target); err != nil {
+		t.Fatalf("GET %s: invalid JSON %q: %v", path, resp.Body.String(), err)
+	}
 }
 
 // TestManagedHandlerSSEEndpointEvents pins the exact message endpoint each
