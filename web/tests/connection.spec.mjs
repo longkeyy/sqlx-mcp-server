@@ -152,6 +152,10 @@ test("real backend tests unsaved memory then retained saved connection", async (
   // The server's admin token: ADMIN_TOKEN, or the content of
   // <data-dir>/admin-token.
   const token = process.env.ADMIN_TOKEN;
+  if (!token)
+    throw new Error(
+      "Set ADMIN_TOKEN to the server's admin token (ADMIN_TOKEN, or <data-dir>/admin-token).",
+    );
   const headers = { Authorization: "Bearer " + token };
   const before = await (
     await request.get(base + "/api/instances", { headers })
