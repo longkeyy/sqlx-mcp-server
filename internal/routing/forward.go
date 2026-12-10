@@ -23,7 +23,7 @@ const unifiedCallID = 1
 // a failed tool result: the router always reports failures for the endpoint the
 // client actually called, never as a transport error.
 func (r *Router) callInstance(ctx context.Context, id, name string, arguments map[string]any) (*mcp.CallToolResult, error) {
-	if err := r.authorizeTool(ctx, name); err != nil {
+	if err := r.authorizeTool(ctx, id, name); err != nil {
 		return toolError("%v", err), nil
 	}
 

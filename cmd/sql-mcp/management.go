@@ -80,13 +80,22 @@ func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
 }
 
 // newManagedRouter builds the MCP router over the instance manager. Every tool
-// call is authorized against the token store, using the credential that the
-// HTTP middleware put in the request context. SSE streams opened under
-// /t/<token> announce their message endpoint under the same prefix.
+// call is authorized against the token store, for its target instance, using
+// the credential that the HTTP middleware put in the request context; the
+// token's scope also decides which instances list_instances shows and which
+// fixed endpoints open. SSE streams opened under /t/<token> announce their
+// message endpoint under the same prefix.
 func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routing.Router, error) {
 	return routing.New(manager,
-		routing.WithAuthorizer(func(ctx context.Context, tool string) error {
-			return auth.Authorize(tokens.TokenFromContext(ctx), "", tool)
+		routing.WithAuthorizer(func(ctx context.Context, instance, tool string) error {
+			return auth.Authorize(tokens.TokenFromContext(ctx), instance, tool)
+		}),
+		routing.WithScope(func(ctx context.Context) (func(string) bool, error) {
+			scope, err := auth.Scope(tokens.TokenFromContext(ctx))
+			if err != nil {
+				return nil, err
+			}
+			return scope.Allows, nil
 		}),
 		routing.WithBasePath(func(r *http.Request) string {
 			return tokens.PathPrefix(r.Context())

@@ -953,7 +953,7 @@ func TestAuthorizerRunsBeforeEveryCall(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string
 	var denyExecute bool
-	authorize := func(ctx context.Context, tool string) error {
+	authorize := func(ctx context.Context, _, tool string) error {
 		if ctx.Value(authKey{}) != "credential" {
 			return fmt.Errorf("request authorization context lost")
 		}
@@ -1036,7 +1036,7 @@ func TestAuthorizerContextLossBlocksCalls(t *testing.T) {
 	registry := newMemRegistry()
 	registry.put("alpha", markerFixture(t, "alpha"))
 	type authKey struct{}
-	h := newHarness(t, registry, WithAuthorizer(func(ctx context.Context, _ string) error {
+	h := newHarness(t, registry, WithAuthorizer(func(ctx context.Context, _, _ string) error {
 		if ctx.Value(authKey{}) == nil {
 			return fmt.Errorf("missing credential")
 		}
@@ -1052,7 +1052,7 @@ func TestSSEGatewayAndFixedInstance(t *testing.T) {
 	registry.put("alpha", markerFixture(t, "alpha"))
 	registry.put("beta", markerFixture(t, "beta"))
 	type authKey struct{}
-	h := newHarness(t, registry, WithAuthorizer(func(ctx context.Context, _ string) error {
+	h := newHarness(t, registry, WithAuthorizer(func(ctx context.Context, _, _ string) error {
 		if ctx.Value(authKey{}) != "credential" {
 			return fmt.Errorf("missing SSE credentials")
 		}
@@ -1137,7 +1137,7 @@ func TestSSEAuthorizerSeesRequestContext(t *testing.T) {
 	var denials int
 	var mu sync.Mutex
 	deny := false
-	h := newHarness(t, registry, WithAuthorizer(func(ctx context.Context, _ string) error {
+	h := newHarness(t, registry, WithAuthorizer(func(ctx context.Context, _, _ string) error {
 		if ctx.Value(authKey{}) != "sse-credential" {
 			return fmt.Errorf("context lost")
 		}
@@ -1643,7 +1643,7 @@ func statusOf(h *harness, path string) int {
 }
 
 func TestMetadataRejectsSQLTools(t *testing.T) {
-	r, err := New(newMemRegistry(), WithAuthorizer(func(context.Context, string) error { return fmt.Errorf("denied") }))
+	r, err := New(newMemRegistry(), WithAuthorizer(func(context.Context, string, string) error { return fmt.Errorf("denied") }))
 	if err != nil {
 		t.Fatal(err)
 	}
