@@ -110,6 +110,13 @@ func Load(configured, dataDir string) (*Guard, error) {
 	return newGuard(token, Generated, path), nil
 }
 
+// CheckToken reports whether token, ignoring surrounding whitespace, is long
+// enough to be the admin token. Configuration uses it to refuse a short token
+// before anything starts.
+func CheckToken(token string) error {
+	return checkLength(strings.TrimSpace(token))
+}
+
 // Source reports where the token came from.
 func (g *Guard) Source() Source { return g.source }
 

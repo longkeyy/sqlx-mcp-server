@@ -1,6 +1,12 @@
 package config
 
-import "testing"
+import (
+	"crypto/rand"
+	"strings"
+	"testing"
+
+	"github.com/longkeyy/sqlx-mcp-server/internal/adminauth"
+)
 
 func TestParseConfigUsesDBURLAsDSN(t *testing.T) {
 	config, err := parseConfig(nil, map[string]string{
@@ -104,6 +110,58 @@ func TestParseConfigUsesAuthToken(t *testing.T) {
 	}
 	if config.AuthToken != "cli-token" {
 		t.Fatalf("expected CLI auth token to win, got %q", config.AuthToken)
+	}
+}
+
+func TestParseConfigUsesAdminToken(t *testing.T) {
+	envToken, cliToken := rand.Text(), rand.Text()
+	config, err := ParseArgs([]string{"serve"}, map[string]string{envAdminToken: " " + envToken + " "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AdminToken != envToken {
+		t.Fatalf("expected the trimmed admin token from env, got %q", config.AdminToken)
+	}
+
+	config, err = ParseArgs([]string{"serve", "--admin-token", cliToken}, map[string]string{envAdminToken: envToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AdminToken != cliToken {
+		t.Fatalf("expected the CLI admin token to win, got %q", config.AdminToken)
+	}
+
+	config, err = ParseArgs([]string{"serve"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AdminToken != "" {
+		t.Fatalf("expected no admin token by default, got %q", config.AdminToken)
+	}
+}
+
+func TestParseConfigRejectsAShortAdminTokenForServe(t *testing.T) {
+	short := strings.Repeat("x", adminauth.MinTokenLength-1)
+	for _, args := range [][]string{
+		{"serve", "--admin-token", short},
+		{"--listen", "127.0.0.1:0", "--dsn", "sqlite://:memory:", "--admin-token", short},
+	} {
+		_, err := ParseArgs(args, nil)
+		if err == nil {
+			t.Fatalf("%v: accepted an admin token shorter than %d characters", args, adminauth.MinTokenLength)
+		}
+		if !strings.Contains(err.Error(), "ADMIN_TOKEN") || strings.Contains(err.Error(), short) {
+			t.Fatalf("%v: the error should name the setting but not echo the token: %v", args, err)
+		}
+	}
+	if _, err := ParseArgs([]string{"serve"}, map[string]string{envAdminToken: short}); err == nil {
+		t.Fatal("accepted a short ADMIN_TOKEN")
+	}
+
+	// stdio never serves the management API, so a shared .env with a short
+	// token must not stop it.
+	if _, err := ParseArgs([]string{"stdio", "--dsn", "sqlite://:memory:", "--admin-token", short}, nil); err != nil {
+		t.Fatalf("stdio rejected an admin token it does not use: %v", err)
 	}
 }
 

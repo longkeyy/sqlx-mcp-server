@@ -285,7 +285,7 @@ func TestUsageMentionsCommandsAndRoutes(t *testing.T) {
 	var out strings.Builder
 	Usage(&out)
 	text := out.String()
-	for _, want := range []string{"sql-mcp serve", "sql-mcp stdio", "--data-dir", "--instance", "/healthz", "/mcp", "/sse", "/message", "/db/{id}/mcp", "/api/", "unified gateway", DefaultServeListen} {
+	for _, want := range []string{"sql-mcp serve", "sql-mcp stdio", "--data-dir", "--instance", "/healthz", "/mcp", "/sse", "/message", "/db/{id}/mcp", "/api/", "unified gateway", DefaultServeListen, "--admin-token", "ADMIN_TOKEN", "<data-dir>/admin-token"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("usage text is missing %q", want)
 		}

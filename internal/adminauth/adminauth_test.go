@@ -59,6 +59,18 @@ func TestLoadRejectsAShortConfiguredToken(t *testing.T) {
 	}
 }
 
+func TestCheckTokenAppliesTheLengthRule(t *testing.T) {
+	short := strings.Repeat("x", MinTokenLength-1)
+	for _, token := range []string{"", short, "  " + short + "  "} {
+		if err := CheckToken(token); err == nil {
+			t.Fatalf("CheckToken(%q) accepted a token shorter than %d characters", token, MinTokenLength)
+		}
+	}
+	if err := CheckToken(" " + strings.Repeat("x", MinTokenLength) + "\n"); err != nil {
+		t.Fatalf("a token of exactly %d characters was rejected: %v", MinTokenLength, err)
+	}
+}
+
 func TestLoadGeneratesAPrivateTokenFile(t *testing.T) {
 	dir := t.TempDir()
 	guard, err := Load("", dir)
