@@ -197,6 +197,7 @@ func (m *Manager) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 }
 
 // create persists a validated new instance; duplicate IDs yield errConflict.
+// The ID is forgotten (see SetForget) before the instance is committed.
 func (m *Manager) create(ctx context.Context, in instanceInput) (record, error) {
 	release, err := m.acquireWrite()
 	if err != nil {
@@ -221,6 +222,9 @@ ON CONFLICT(id) DO NOTHING`,
 		}
 		if n == 0 {
 			return errConflict
+		}
+		if err := m.forgetID(ctx, in.ID); err != nil {
+			return err
 		}
 		rec, err = getRecord(ctx, tx, in.ID)
 		return err
@@ -279,8 +283,8 @@ WHERE id = ?`,
 	return rec, err
 }
 
-// remove deletes instance id and clears it as default in the same
-// transaction; no other instance is promoted.
+// remove deletes instance id, clears it as default and forgets it (see
+// SetForget) in the same transaction; no other instance is promoted.
 func (m *Manager) remove(ctx context.Context, id string) error {
 	release, err := m.acquireWrite()
 	if err != nil {
@@ -303,7 +307,7 @@ func (m *Manager) remove(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ? AND value = ?`, settingDefaultInstance, id); err != nil {
 			return fmt.Errorf("clear default instance: %w", err)
 		}
-		return nil
+		return m.forgetID(ctx, id)
 	})
 }
 
