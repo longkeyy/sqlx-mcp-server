@@ -372,6 +372,25 @@ func TestRunStdioRejectsUnknownManagedInstance(t *testing.T) {
 	}
 }
 
+// A store error while reading the default instance must reach the log; the
+// process used to exit 1 without saying why. A cancelled context makes the
+// lookup fail without touching the store files.
+func TestRunStdioLogsDefaultInstanceLookupFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stdout, stderr lockedBuffer
+	code := run(ctx, []string{"stdio", "--data-dir", t.TempDir()}, nil, nil, &syncWriter{w: &stdout}, &syncWriter{w: &stderr})
+	if code != exitRuntime {
+		t.Fatalf("exit code=%d, want %d (stderr=%s)", code, exitRuntime, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "cannot read the default instance: context canceled") {
+		t.Fatalf("expected the lookup failure in the log, got %q", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("diagnostics must not reach stdout: %q", stdout.String())
+	}
+}
+
 func TestRunStdioIgnoresListener(t *testing.T) {
 	// A LISTEN value that cannot be bound proves stdio never opens a port.
 	result := runOnce(t, []string{"stdio", "--dsn", sqliteDSN(t, "ignore-listen")}, map[string]string{

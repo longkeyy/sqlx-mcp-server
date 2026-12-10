@@ -33,6 +33,7 @@ func runStdio(ctx context.Context, cfg *config.AppConfig, stdin io.Reader, stdou
 		if id == "" && len(cfg.Databases) == 0 {
 			id, err = manager.Default(ctx)
 			if err != nil {
+				logger.Printf("Management store: cannot read the default instance: %v", err)
 				return exitRuntime
 			}
 		}
