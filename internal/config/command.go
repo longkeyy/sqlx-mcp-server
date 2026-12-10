@@ -294,7 +294,7 @@ Flags:
   --listen string       HTTP listen address for serve (default: LISTEN, then %s)
   --data-dir string     Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
   --auth-token string   Legacy MCP token with execute permission (default: AUTH_TOKEN)
-  --admin-token string  Management API token, at least 16 characters (default: ADMIN_TOKEN;
+  --admin-token string  Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN;
                         otherwise serve creates <data-dir>/admin-token)
 
 Environment:

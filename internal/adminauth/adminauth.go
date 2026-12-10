@@ -75,8 +75,9 @@ type Guard struct {
 // 0600 on first use and reused afterwards; delete it to rotate the token.
 //
 // Every problem is an error, so the management API never runs without a
-// token: a configured token that is too short, a token file that is empty,
-// too short or unreadable, or a file that cannot be created.
+// token: a configured token that CheckToken refuses, a token file that is not
+// a regular file, cannot be read or holds a token CheckToken refuses, or a
+// file that cannot be created.
 func Load(configured, dataDir string) (*Guard, error) {
 	if token := strings.TrimSpace(configured); token != "" {
 		if err := checkToken(token); err != nil {

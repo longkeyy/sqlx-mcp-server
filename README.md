@@ -155,7 +155,7 @@ cp .env.example .env
 | none | `DB_MEMO` | empty | Short purpose note included in MCP tool descriptions. |
 | `--listen` | `LISTEN` | `127.0.0.1:8088` in `serve` | Network address; explicit `stdio` never opens a listener. |
 | `--auth-token` | `AUTH_TOKEN` | empty | Legacy execute-enabled MCP token; persisted token policy still applies when empty. |
-| `--admin-token` | `ADMIN_TOKEN` | generated in `serve` | Management API token, at least 16 characters. When empty, `serve` uses `<data-dir>/admin-token`, generating it on first start. |
+| `--admin-token` | `ADMIN_TOKEN` | generated in `serve` | Management API token: at least 16 visible ASCII characters, other than `AUTH_TOKEN`. When empty, `serve` uses `<data-dir>/admin-token`, generating it on first start. |
 | `--data-dir` | `DATA_DIR` | `data` in `serve` | Persistent management stores. |
 | `--instance` | none | saved/static default | Explicit stdio instance ID. |
 
@@ -306,12 +306,21 @@ either.
 
 ### Admin token
 
-Set the admin token with `ADMIN_TOKEN` or `--admin-token`; it must be at least 16
-characters. Without one, `serve` generates a random token on first start, saves it
-to `<data-dir>/admin-token` (`./data/admin-token` by default) with mode `0600`,
-and reuses it on later starts. The log names the file, never the token. To rotate
-the token, delete the file and restart. `serve` refuses to start when the file is
-empty, too short, or cannot be read or created.
+Set the admin token with `ADMIN_TOKEN`, or with `--admin-token`, which other users
+of the host can see in the process list. It must be at least 16 visible ASCII
+characters, without spaces, and differ from `AUTH_TOKEN`.
+
+Without one, `serve` generates a random token on first start, saves it to
+`<data-dir>/admin-token` (`./data/admin-token` by default) with mode `0600`, and
+reuses it on later starts. The log names the file, never the token. If the file
+grants access to group or other users, `serve` removes that access; it never
+widens the mode. To rotate the token, delete the file and restart. `serve` refuses
+to start when the file is not a regular file, cannot be read or created, or holds a
+token that breaks the rules above.
+
+While `ADMIN_TOKEN` or `--admin-token` is set, `serve` neither reads nor creates
+the file. A file generated earlier stays, and its token works again once the
+setting is removed; delete the file to retire that token.
 
 The UI asks for the token when the API answers 401 and keeps it in the browser's
 local storage until you click **Sign out**. Other clients send it in a header; the

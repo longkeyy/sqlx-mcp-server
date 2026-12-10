@@ -26,7 +26,7 @@ resolved the configuration.
 | `--listen` | `LISTEN` | HTTP bind address for `serve` |
 | `--data-dir` | `DATA_DIR` | Directory for the instance and token stores |
 | `--auth-token` | `AUTH_TOKEN` | Legacy MCP token with execute permission |
-| `--admin-token` | `ADMIN_TOKEN` | Management API token for `serve`, at least 16 characters; empty means `<data-dir>/admin-token` |
+| `--admin-token` | `ADMIN_TOKEN` | Management API token for `serve`: at least 16 visible ASCII characters, other than `AUTH_TOKEN`; empty means `<data-dir>/admin-token` |
 
 Command-line flags win over environment variables. Named databases come from
 `DB_{ID}_URL`, `DB_{ID}_NAME` and `DB_{ID}_MEMO`; `DEFAULT_DB` selects the
@@ -186,22 +186,36 @@ the token stays out of addresses and access logs. A missing or wrong token gets
 covers every method and every path under `/api/`, including the 404 for an
 unknown endpoint. The admin token does not open the MCP routes.
 
-`serve` loads the token before it listens:
+`serve` loads the token before it listens. After trimming, a token has at
+least 16 characters, all visible ASCII (`!` to `~`, so no spaces), because the
+UI must be able to send it in a header. It must also differ from `AUTH_TOKEN`,
+or every MCP client holding that token could manage the server.
 
-- `ADMIN_TOKEN` or `--admin-token`, when set, is the token. Shorter than 16
-  characters after trimming is a configuration error (exit 2).
+- `ADMIN_TOKEN` or `--admin-token`, when set, is the token, and the file is
+  neither read nor created. A token that breaks the rules is a configuration
+  error (exit 2). Prefer `ADMIN_TOKEN`: other users of the host can read
+  `--admin-token` in the process list.
 - Otherwise `<data-dir>/admin-token` holds it. On first start `serve` creates
-  the file with mode `0600` and a random `sqladmin_` token (256 bits); later
-  starts read it back and reset its mode to `0600`. Delete the file and restart
-  to rotate the token.
-- A token file that is empty, shorter than 16 characters, or cannot be read or
-  created stops `serve` with `Startup error: admin token: ...` (exit 1).
-  `serve` never falls back to an open management API.
+  the file, failing if it already exists, with mode `0600` and a random
+  `sqladmin_` token (256 bits). Later starts read it back. If the file grants
+  access to group or other users, `serve` removes that access; it never
+  widens the mode. Delete the file and restart to rotate the token. When two
+  servers start on the same directory at once, the one that loses the race
+  waits up to a second for the other's file and then uses the same token.
+- A token file that is not a regular file, cannot be read or created, or
+  holds a token that breaks the rules stops `serve` with
+  `Startup error: admin token: ...` (exit 1). `serve` never falls back to an
+  open management API.
 
 The guard keeps only the SHA-256 digest of the token and compares digests in
 constant time. The log says where the token came from and names the file, but
-never prints the token. The UI keeps the token in the browser's local storage
-and sends it in the header; **Sign out** removes it.
+never prints the token.
+
+The UI keeps the token in the browser's local storage and sends it in the
+header. When storage refuses the write, the token lasts until the page is
+closed. The prompt refuses a token with characters a browser cannot send in a
+header and says so. **Sign out** removes the token, clears everything loaded
+with it and drops the replies to requests still in flight.
 
 ## Failure behaviour
 
@@ -234,7 +248,9 @@ that passed authentication see these errors.
 - `tokens.sqlite`: token digests (never the tokens themselves) and whether
   authentication has been turned on.
 - `admin-token`: the generated admin token, in plain text so that you can
-  read it; absent when `ADMIN_TOKEN` or `--admin-token` is set.
+  read it. `serve` does not create it while `ADMIN_TOKEN` or `--admin-token` is
+  set, and ignores one generated earlier, which works again once the setting
+  is removed; delete it to retire that token.
 
 Back up the directory as a whole. Deleting `tokens.sqlite` drops every token
 and returns MCP routes to anonymous access unless `AUTH_TOKEN` is set.
@@ -312,12 +328,17 @@ the port only on a trusted network.
 ## Tests
 
 - `internal/config/command_test.go`: command parsing, precedence, legacy
-  detection, notices, data-dir preparation and usage text, including the
-  admin token setting and its length check in `serve`.
+  detection, notices, data-dir preparation and usage text.
+- `internal/config/config_test.go`: the admin token setting in `serve`, with
+  refused tokens (too short, spaces, other characters, equal to `AUTH_TOKEN`)
+  and `stdio` ignoring it.
 - `internal/adminauth/adminauth_test.go`: where the admin token comes from,
-  the generated file (format, mode `0600`, reuse, an edited token, a widened
-  mode tightened again), refused tokens and files, and the middleware's
-  answers to missing, wrong and right tokens.
+  the generated file (format, mode `0600`, reuse, an edited token, group and
+  other access removed but a mode never widened, an existing file never
+  replaced), two servers creating the file at once, refused tokens and files,
+  and the middleware's answers to missing, wrong and right tokens.
+- `internal/adminauth/adminauth_unix_test.go`: a FIFO at the token path is
+  refused without blocking.
 - `internal/dsn/mask_test.go`: masking and redaction.
 - `internal/config/mask_test.go`: the duplicate-id error names variables, not
   values.
@@ -338,8 +359,8 @@ the port only on a trusted network.
   log, serve startup and shutdown with `--data-dir`, `--dsn` databases and
   `--auth-token` wired into serve, listen conflicts and the legacy notice. For
   the admin token: generating and reusing the file without logging the token,
-  `ADMIN_TOKEN` taking precedence, and refusing to start with a short token or
-  an unusable file.
+  `ADMIN_TOKEN` taking precedence, and refusing to start with a short token,
+  an unusable file or a file holding `AUTH_TOKEN`.
 - `internal/routing/routing_test.go`: gateway and fixed-endpoint routing,
   per-call authorization, unknown and failed instances, and DSN secrets kept
   out of tool errors.
