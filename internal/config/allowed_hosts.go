@@ -69,10 +69,13 @@ func validAllowedHost(entry string) bool {
 	return hostNamePattern.MatchString(host)
 }
 
+// validPort accepts a port in its canonical form, without a sign or leading
+// zeros. mcp-go compares ports as text, so "08088" would be accepted here and
+// then never match the "8088" a client sends.
 func validPort(port string) bool {
 	if port == "" || strings.Trim(port, "0123456789") != "" {
 		return false
 	}
 	number, err := strconv.Atoi(port)
-	return err == nil && number >= 1 && number <= 65535
+	return err == nil && number >= 1 && number <= 65535 && strconv.Itoa(number) == port
 }

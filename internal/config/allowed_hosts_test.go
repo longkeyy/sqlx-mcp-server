@@ -56,6 +56,11 @@ func TestParseArgsRejectsBadAllowedHosts(t *testing.T) {
 		"mcp .example.com",
 		"mcp.example.com:0",
 		"mcp.example.com:99999",
+		// The library compares ports as text, so a port written with leading
+		// zeros would be accepted here and never match the Host a client sends.
+		"mcp.example.com:08088",
+		"mcp.example.com:0080",
+		"[::1]:00443",
 		"mcp.example.com:http",
 		"mcp.example.com:",
 		":8088",
