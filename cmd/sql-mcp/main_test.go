@@ -131,6 +131,70 @@ func stdioRequests(t *testing.T, query string) io.Reader {
 	return &input
 }
 
+// stdioResponseCount is how many responses the requests from stdioRequests
+// get: initialize, tools/list and the query. The notification gets none.
+const stdioResponseCount = 3
+
+// runStdioSession runs a stdio server on the requests from stdioRequests and
+// keeps its stdin open until all of their responses arrived, as a real client
+// does. The server cancels the calls still in flight when its input ends, so a
+// script that ends the input right after the last request can lose the answer
+// to a slow call.
+func runStdioSession(t *testing.T, args []string, env map[string]string, query string) runResult {
+	t.Helper()
+	requests := stdioRequests(t, query)
+	stdin, input := io.Pipe()
+	var stdout, stderr lockedBuffer
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	finished := make(chan int, 1)
+	go func() {
+		code := run(ctx, args, env, stdin, &syncWriter{w: &stdout}, &syncWriter{w: &stderr})
+		// Unblock the writer below when run ends before it read everything.
+		_ = stdin.Close()
+		finished <- code
+	}()
+	go func() { _, _ = io.Copy(input, requests) }()
+
+	code, ended := 0, false
+	for deadline := time.Now().Add(15 * time.Second); !ended && countStdioResponses(stdout.String()) < stdioResponseCount; {
+		if time.Now().After(deadline) {
+			t.Fatalf("got %d of %d stdio responses (stderr=%s)", countStdioResponses(stdout.String()), stdioResponseCount, stderr.String())
+		}
+		select {
+		case code = <-finished:
+			ended = true
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if !ended {
+		_ = input.Close() // the client is done: end of input
+		select {
+		case code = <-finished:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("run did not return after its input ended (stderr=%s)", stderr.String())
+		}
+	}
+	return runResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+// countStdioResponses counts the complete stdout lines that answer a request.
+func countStdioResponses(stdout string) int {
+	count := 0
+	lines := strings.Split(stdout, "\n")
+	for _, line := range lines[:len(lines)-1] { // the last piece is not a complete line
+		var message struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal([]byte(line), &message) == nil && len(message.ID) > 0 && message.Method == "" {
+			count++
+		}
+	}
+	return count
+}
+
 // parseStdioResponses decodes every stdout line and fails if any line is not
 // JSON-RPC 2.0, which enforces that logs never share stdout in stdio mode.
 func parseStdioResponses(t *testing.T, stdout string) map[float64]map[string]any {
@@ -212,7 +276,7 @@ func TestRunDataDirFileIsUsageError(t *testing.T) {
 }
 
 func TestRunStdioWithStaticDSN(t *testing.T) {
-	result := runOnce(t, []string{"stdio", "--dsn", sqliteDSN(t, "stdio-marker")}, nil, stdioRequests(t, "SELECT value FROM marker"))
+	result := runStdioSession(t, []string{"stdio", "--dsn", sqliteDSN(t, "stdio-marker")}, nil, "SELECT value FROM marker")
 	if result.code != exitOK {
 		t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
 	}
@@ -289,7 +353,7 @@ func TestRunAdoptsLocalDataDirectory(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := runOnce(t, tc.args, nil, stdioRequests(t, "SELECT value FROM marker"))
+			result := runStdioSession(t, tc.args, nil, "SELECT value FROM marker")
 			if result.code != exitOK {
 				t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
 			}
@@ -343,7 +407,7 @@ func saveDefaultInstance(t *testing.T, dataDir, id, dsn string) {
 // covers one saved in the store.
 func TestRunStdioServesManagedInstance(t *testing.T) {
 	env := map[string]string{"DB_LOCAL_URL": sqliteDSN(t, "managed-marker")}
-	result := runOnce(t, []string{"stdio", "--instance", "local", "--data-dir", t.TempDir()}, env, stdioRequests(t, "SELECT value FROM marker"))
+	result := runStdioSession(t, []string{"stdio", "--instance", "local", "--data-dir", t.TempDir()}, env, "SELECT value FROM marker")
 	if result.code != exitOK {
 		t.Fatalf("exit code=%d, want %d (stderr=%s)", result.code, exitOK, result.stderr)
 	}
