@@ -35,6 +35,16 @@ type Manager struct {
 	// instanceIDs lists the instances that exist; a new token may only be
 	// limited to those. Without it no instance exists.
 	instanceIDs func(context.Context) ([]string, error)
+
+	// forgetMu orders ForgetInstance against the last step of createToken. It
+	// is a leaf lock: nothing else is acquired while it is held, so the
+	// instance locks may be held when taking it.
+	forgetMu sync.Mutex
+	// forgets counts, per instance ID, how often its grants were dropped. A
+	// token creation compares the counts from before it checked the instances
+	// with the counts at the insert; a change means an instance was deleted or
+	// created again in between.
+	forgets map[string]uint64
 }
 
 // Option configures a Manager.
@@ -93,7 +103,7 @@ func Open(dataDir, legacyToken string, options ...Option) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{store: st}
+	m := &Manager{store: st, forgets: make(map[string]uint64)}
 	for _, option := range options {
 		if option != nil {
 			option(m)
@@ -142,13 +152,18 @@ func (m *Manager) Scope(token string) (Scope, error) {
 // ForgetInstance removes every grant of the instance with this ID. Call it
 // when the instance is deleted, so no token keeps a grant to it, and before
 // an instance is created under the ID, so the new one inherits no grant. A
-// token that loses its last instance reaches none.
+// token that loses its last instance reaches none. A token being created for
+// the instance at the same moment is refused with ErrConflict, so it cannot
+// slip a grant in after this call.
 func (m *Manager) ForgetInstance(ctx context.Context, instance string) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.closed {
 		return ErrClosed
 	}
+	m.forgetMu.Lock()
+	defer m.forgetMu.Unlock()
+	m.forgets[instance]++
 	return m.store.forgetInstance(ctx, instance)
 }
 
@@ -227,20 +242,31 @@ func (m *Manager) authRequiredLocked(ctx context.Context) (bool, error) {
 }
 
 // createToken stores a new token. instances nil makes it reach every
-// instance; otherwise it reaches only those, which must exist.
+// instance; otherwise it reaches only those, which must exist. It returns
+// ErrConflict, storing nothing, when one of them is deleted or created again
+// while the token is being created.
+//
+// The instances are listed without holding the manager lock: the instance
+// store takes its own locks before calling ForgetInstance, so taking them here
+// while holding this one would order the two stores both ways.
 func (m *Manager) createToken(ctx context.Context, name string, allowExecute bool, instances []string) (record, string, error) {
 	name, err := normalizeName(name)
 	if err != nil {
 		return record{}, "", err
 	}
-
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.closed {
+	if m.isClosed() {
 		return record{}, "", ErrClosed
 	}
+
+	var before []uint64
 	if instances != nil {
-		if instances, err = m.existingInstances(ctx, instances); err != nil {
+		if instances, err = normalizeInstanceIDs(instances); err != nil {
+			return record{}, "", err
+		}
+		// Read before the instances are listed: a change after this point is
+		// seen at the insert, one before it is part of what the listing shows.
+		before = m.forgetCounts(instances)
+		if err := m.requireInstances(ctx, instances); err != nil {
 			return record{}, "", err
 		}
 	}
@@ -264,10 +290,43 @@ func (m *Manager) createToken(ctx context.Context, name string, allowExecute boo
 	if rec.Instances == nil {
 		rec.Instances = []string{}
 	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closed {
+		return record{}, "", ErrClosed
+	}
+	m.forgetMu.Lock()
+	defer m.forgetMu.Unlock()
+	if instances != nil && !slices.Equal(before, m.forgetCountsLocked(instances)) {
+		return record{}, "", ErrConflict
+	}
 	if err := m.store.create(ctx, rec, digest(secret)); err != nil {
 		return record{}, "", err
 	}
 	return rec, secret, nil
+}
+
+func (m *Manager) isClosed() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.closed
+}
+
+// forgetCounts returns, for each instance ID, how often its grants were
+// dropped so far.
+func (m *Manager) forgetCounts(instances []string) []uint64 {
+	m.forgetMu.Lock()
+	defer m.forgetMu.Unlock()
+	return m.forgetCountsLocked(instances)
+}
+
+func (m *Manager) forgetCountsLocked(instances []string) []uint64 {
+	counts := make([]uint64, len(instances))
+	for i, instance := range instances {
+		counts[i] = m.forgets[instance]
+	}
+	return counts
 }
 
 func (m *Manager) list(ctx context.Context) ([]record, error) {
@@ -288,10 +347,10 @@ func (m *Manager) revokeToken(ctx context.Context, id string) (bool, error) {
 	return m.store.delete(ctx, id)
 }
 
-// existingInstances normalizes instance IDs the way instance IDs are written,
+// normalizeInstanceIDs writes instance IDs the way instance IDs are written,
 // trimmed and in lower case, and returns them sorted without duplicates. The
-// list must not be empty, and every instance must exist.
-func (m *Manager) existingInstances(ctx context.Context, instances []string) ([]string, error) {
+// list must not be empty.
+func normalizeInstanceIDs(instances []string) ([]string, error) {
 	if len(instances) == 0 {
 		return nil, &validationError{msg: "instances must name at least one instance; leave it out for every instance"}
 	}
@@ -304,22 +363,25 @@ func (m *Manager) existingInstances(ctx context.Context, instances []string) ([]
 		wanted = append(wanted, instance)
 	}
 	slices.Sort(wanted)
-	wanted = slices.Compact(wanted)
+	return slices.Compact(wanted), nil
+}
 
+// requireInstances fails unless every instance exists.
+func (m *Manager) requireInstances(ctx context.Context, wanted []string) error {
 	var existing []string
 	if m.instanceIDs != nil {
 		ids, err := m.instanceIDs(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("tokens: list instances: %w", err)
+			return fmt.Errorf("tokens: list instances: %w", err)
 		}
 		existing = ids
 	}
 	for _, instance := range wanted {
 		if !slices.Contains(existing, instance) {
-			return nil, &validationError{msg: fmt.Sprintf("unknown instance %q", instance)}
+			return &validationError{msg: fmt.Sprintf("unknown instance %q", instance)}
 		}
 	}
-	return wanted, nil
+	return nil
 }
 
 func isExecuteTool(tool string) bool {

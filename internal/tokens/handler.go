@@ -121,6 +121,10 @@ func (m *Manager) handleCreate(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if errors.Is(err, ErrConflict) {
+			writeJSONError(w, http.StatusConflict, "an instance changed while the token was created; try again")
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}

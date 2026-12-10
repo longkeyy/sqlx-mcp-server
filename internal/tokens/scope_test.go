@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -431,5 +432,114 @@ func TestHandlerClipsLongUnknownFieldNames(t *testing.T) {
 	message, _ := got["error"].(string)
 	if resp.StatusCode != http.StatusBadRequest || !strings.HasPrefix(message, "unknown field ") || len(message) > 100 {
 		t.Fatalf("long field name = %d %q, want 400 and a short message", resp.StatusCode, message)
+	}
+}
+
+// openManagerWhoseListing opens a manager whose instance listing calls during
+// the first time it runs, so a test can change instances while a token is
+// being created.
+func openManagerWhoseListing(t *testing.T, ids []string, during func(manager *Manager)) *Manager {
+	t.Helper()
+	var (
+		manager *Manager
+		once    sync.Once
+		err     error
+	)
+	manager, err = Open(t.TempDir(), "", WithInstanceIDs(func(context.Context) ([]string, error) {
+		once.Do(func() { during(manager) })
+		return ids, nil
+	}))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	return manager
+}
+
+// forgetTwice is what deleting an instance and creating one under the same ID
+// does to the tokens: both drop the grants of the ID.
+func forgetTwice(t *testing.T, manager *Manager, instance string) {
+	t.Helper()
+	for range 2 {
+		if err := manager.ForgetInstance(context.Background(), instance); err != nil {
+			t.Errorf("ForgetInstance(%q): %v", instance, err)
+		}
+	}
+}
+
+func countGrants(t *testing.T, manager *Manager) int {
+	t.Helper()
+	var rows int
+	if err := manager.store.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM token_instances`).Scan(&rows); err != nil {
+		t.Fatalf("count grants: %v", err)
+	}
+	return rows
+}
+
+// An instance named by a token is deleted and created again between the check
+// that it exists and the insert. The grant would then belong to a different
+// instance than the one checked, so nothing is stored.
+func TestCreateTokenRefusesAnInstanceReplacedWhileItIsCreated(t *testing.T) {
+	ctx := context.Background()
+	manager := openManagerWhoseListing(t, []string{"x"}, func(manager *Manager) { forgetTwice(t, manager, "x") })
+
+	if _, _, err := manager.createToken(ctx, "agent", false, []string{"x"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("createToken = %v, want ErrConflict", err)
+	}
+	records, err := manager.list(ctx)
+	if err != nil || len(records) != 0 || countGrants(t, manager) != 0 {
+		t.Fatalf("a refused token left %d records and %d grants (%v)", len(records), countGrants(t, manager), err)
+	}
+
+	// With the instance as it is now, the same request goes through.
+	rec, secret, err := manager.createToken(ctx, "agent", false, []string{"x"})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if err := manager.Authorize(secret, "x", "query"); err != nil || !reflect.DeepEqual(rec.Instances, []string{"x"}) {
+		t.Fatalf("retried token = %+v, %v; want a grant for x", rec, err)
+	}
+}
+
+// Only the instances a token names matter, and only changes after the creation
+// began: an instance replaced earlier is the one the check sees.
+func TestCreateTokenIgnoresChangesThatDoNotConcernIt(t *testing.T) {
+	ctx := context.Background()
+	manager := openManagerWhoseListing(t, []string{"x", "other"}, func(manager *Manager) { forgetTwice(t, manager, "other") })
+	forgetTwice(t, manager, "x")
+
+	if _, _, err := manager.createToken(ctx, "agent", false, []string{"x"}); err != nil {
+		t.Fatalf("createToken = %v, want success", err)
+	}
+}
+
+// Holding the token lock while the instances are listed would order it before
+// the instance locks, and instance changes take them the other way around.
+func TestCreateTokenDoesNotHoldTheTokenLockWhileListingInstances(t *testing.T) {
+	manager := openManagerWhoseListing(t, []string{"x"}, func(manager *Manager) {
+		if !manager.mu.TryLock() {
+			t.Error("the token lock is held while the instances are listed")
+			return
+		}
+		manager.mu.Unlock()
+	})
+	if _, _, err := manager.createToken(context.Background(), "agent", false, []string{"x"}); err != nil {
+		t.Fatalf("createToken: %v", err)
+	}
+}
+
+func TestHandlerAnswers409WhenAnInstanceChangedWhileCreating(t *testing.T) {
+	manager := openManagerWhoseListing(t, []string{"x"}, func(manager *Manager) { forgetTwice(t, manager, "x") })
+	srv := httptest.NewServer(manager.Handler())
+	defer srv.Close()
+
+	resp, body := apiRequest(t, srv, http.MethodPost, "/api/tokens", map[string]any{"name": "agent", "instances": []string{"x"}})
+	message, _ := body["error"].(string)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(message, "try again") {
+		t.Fatalf("create = %d %v, want 409 asking to try again", resp.StatusCode, body)
+	}
+	resp, body = apiRequest(t, srv, http.MethodPost, "/api/tokens", map[string]any{"name": "agent", "instances": []string{"x"}})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("repeated create = %d %v, want 201", resp.StatusCode, body)
 	}
 }

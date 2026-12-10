@@ -24,6 +24,10 @@ var (
 	// ErrForbidden reports an authenticated credential that may not invoke the
 	// requested tool (for example, execute without allow_execute).
 	ErrForbidden = errors.New("tokens: forbidden")
+	// ErrConflict reports that an instance named by a new token was deleted or
+	// created again while the token was being created. Nothing was stored, and
+	// the request may be repeated.
+	ErrConflict = errors.New("tokens: an instance changed while the token was created")
 	// ErrClosed reports that the manager was closed and can no longer serve
 	// requests. Authorization fails closed in that state.
 	ErrClosed = errors.New("tokens: manager closed")
