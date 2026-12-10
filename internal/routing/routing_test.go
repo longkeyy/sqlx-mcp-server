@@ -1475,9 +1475,10 @@ func TestFixedEndpointWorksWithoutConnecting(t *testing.T) {
 	}
 }
 
-// TestFailedInstanceErrorsDoNotLeakDSN uses a DSN that cannot be parsed. URL
-// parse errors echo their input, so only redaction keeps the password and the
-// query secret out of the tool error.
+// TestFailedInstanceErrorsDoNotLeakDSN checks, on both endpoints, that a DSN
+// which cannot be parsed fails the tool call without its credentials. The
+// url.Error for this DSN would repeat it in full; dsn.Parse reports a fixed
+// message instead. The server tests cover redaction of driver errors.
 func TestFailedInstanceErrorsDoNotLeakDSN(t *testing.T) {
 	password, querySecret := rand.Text(), rand.Text()
 	registry := newMemRegistry()

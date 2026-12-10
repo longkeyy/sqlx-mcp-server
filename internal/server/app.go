@@ -47,8 +47,12 @@ func newAppServer(cfg config.DatabaseConfig) (*AppServer, error) {
 	return app, nil
 }
 
+// sqlOpen is sql.Open. Tests replace it with a driver whose errors echo the
+// connection string, which the real drivers do not do offline.
+var sqlOpen = sql.Open
+
 func openConnectionPool(dsnConfig *dsn.Config, cfg config.DatabaseConfig) (*sql.DB, error) {
-	db, err := sql.Open(dsnConfig.SQLDriver, dsnConfig.ConnStr)
+	db, err := sqlOpen(dsnConfig.SQLDriver, dsnConfig.ConnStr)
 	if err != nil {
 		return nil, err
 	}

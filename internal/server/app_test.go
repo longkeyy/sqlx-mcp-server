@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -45,6 +48,33 @@ func TestNewAppServerRedactsConnectionErrors(t *testing.T) {
 	for _, fragment := range []string{password, "alice"} {
 		if strings.Contains(message, fragment) {
 			t.Fatalf("startup error leaks %q: %q", fragment, message)
+		}
+	}
+}
+
+// The drivers rarely echo credentials, and never offline, so this stands in a
+// driver whose error repeats both the connection string and the raw DSN.
+func TestNewAppServerRedactsDriverErrorsThatEchoTheDSN(t *testing.T) {
+	password, querySecret := rand.Text(), rand.Text()
+	// %2F makes the decoded password, which the MySQL connection string
+	// carries, differ from the form written in the DSN.
+	raw := "mysql://alice:" + password + "%2F@db.internal/app?token=" + querySecret
+	sqlOpen = func(driverName, connStr string) (*sql.DB, error) {
+		return nil, fmt.Errorf("%s: cannot open %s (configured as %q)", driverName, connStr, raw)
+	}
+	t.Cleanup(func() { sqlOpen = sql.Open })
+
+	_, err := newAppServer(testDatabaseConfig("app", "app", raw))
+	if err == nil {
+		t.Fatal("expected a connection error")
+	}
+	message := err.Error()
+	if !strings.Contains(message, `database "app" connection failed`) || !strings.Contains(message, "db.internal") {
+		t.Fatalf("expected the driver error with its non-secret context, got %q", message)
+	}
+	for _, secret := range []string{password, querySecret} {
+		if strings.Contains(message, secret) {
+			t.Fatalf("startup error leaks a credential: %q", message)
 		}
 	}
 }
