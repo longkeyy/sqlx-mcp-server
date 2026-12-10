@@ -107,7 +107,10 @@ func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if m.externalRequest(w, r, route, id) {
+	// The item routes accept an ID in any case, so the protection of instances
+	// from the environment has to see it written the same way. Otherwise
+	// "ALPHA" would pass it and reach the stored instance it hides.
+	if m.externalRequest(w, r, route, canonicalID(id)) {
 		return
 	}
 	switch route {
