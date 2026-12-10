@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { TOKEN_KEY } from "../src/adminApi.mjs";
 test("structured connection defaults, paste, generated identity and editing", async ({
   page,
 }) => {
@@ -148,7 +149,17 @@ test("real backend tests unsaved memory then retained saved connection", async (
   request,
 }) => {
   const base = process.env.BASE_URL;
-  const before = await (await request.get(base + "/api/instances")).json();
+  // The server's admin token: ADMIN_TOKEN, or the content of
+  // <data-dir>/admin-token.
+  const token = process.env.ADMIN_TOKEN;
+  const headers = { Authorization: "Bearer " + token };
+  const before = await (
+    await request.get(base + "/api/instances", { headers })
+  ).json();
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    [TOKEN_KEY, token],
+  );
   await page.goto(base);
   await page.getByTestId("instance-add").click();
   const id = "preview_" + Date.now();
@@ -162,7 +173,9 @@ test("real backend tests unsaved memory then retained saved connection", async (
   await expect(page.getByTestId("connection-test-result")).toContainText(
     "Connected",
   );
-  const after = await (await request.get(base + "/api/instances")).json();
+  const after = await (
+    await request.get(base + "/api/instances", { headers })
+  ).json();
   expect(after.instances.length).toBe(before.instances.length);
   await page.getByTestId("instance-save").click();
   const row = page.getByTestId("instance-row-" + id);
@@ -173,7 +186,7 @@ test("real backend tests unsaved memory then retained saved connection", async (
   await expect(page.getByTestId("connection-test-result")).toContainText(
     "Connected",
   );
-  await request.delete(base + "/api/instances/" + id);
+  await request.delete(base + "/api/instances/" + id, { headers });
 });
 test("stale draft result is ignored and failure does not block saving", async ({
   page,
