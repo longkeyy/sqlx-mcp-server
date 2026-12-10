@@ -82,3 +82,11 @@ pre {
     max-height: 40vh;
   }
 }
+.token-addresses {
+  margin-top: 12px;
+}
+.token-addresses code,
+.token-addresses pre {
+  white-space: pre-wrap;
+  word-break: break-all;
+}

@@ -39,9 +39,16 @@ the UI; they override persisted records with the same ID without overwriting the
 SQLite management stores persist independently of business databases. Back up the
 data directory securely; DSNs are protected by filesystem permissions, not encrypted.
 
-Tokens are shown only at creation and stored as digests. Execute-disabled tokens
-cannot call `execute`; database account privileges remain the real read/write
-boundary. Revocation applies to later calls on existing sessions, including SSE.
+Tokens are shown only at creation and stored as digests. Next to a new token,
+the UI lists the addresses that carry it in the path, built from the address the
+browser uses: `/t/TOKEN/mcp` for the gateway and `/t/TOKEN/db/ID/mcp` for each
+instance, each with a copy button. A switch turns them into `/sse` addresses for
+clients that only speak SSE, and a client config in the `mcpServers` format
+names one server per instance (`sql-ID`), or the gateway (`sql`) when there is
+no instance.
+
+Execute-disabled tokens cannot call `execute`; database account privileges
+remain the real read/write boundary. Revocation applies to later calls on existing sessions, including SSE.
 Revoking the last token does not restore anonymous access. AUTH_TOKEN remains a
 legacy execute-enabled credential. Stdio has no HTTP-token requirement.
 

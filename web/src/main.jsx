@@ -1,4 +1,5 @@
 import ConnectionFields from "./ConnectionFields.jsx";
+import TokenAddresses from "./TokenAddresses.jsx";
 import {
   AuthRequired,
   SignedOut,
@@ -338,7 +339,17 @@ function App() {
           {secret && (
             <Alert
               message="Copy now. This token is shown only once."
-              description={<code data-testid="token-secret">{secret}</code>}
+              description={
+                <>
+                  <Typography.Text copyable={{ text: secret }}>
+                    <code data-testid="token-secret">{secret}</code>
+                  </Typography.Text>
+                  <TokenAddresses
+                    token={secret}
+                    ids={instances.map((i) => i.id)}
+                  />
+                </>
+              }
             />
           )}
           <section>

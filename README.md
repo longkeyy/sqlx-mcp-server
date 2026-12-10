@@ -340,7 +340,10 @@ for it on the first visit, and scripts that call `/api/...` must send the header
 ### MCP tokens
 
 Create tokens in the UI at `/tokens`. Tokens are displayed only at creation and
-stored as digests. `allow_execute=false` blocks the `execute` tool; database
+stored as digests. With a new token, the UI lists ready-to-paste addresses that
+carry it, for the gateway and for each instance, and a client config with one
+server per instance, or the gateway when there is no instance.
+`allow_execute=false` blocks the `execute` tool; database
 account permissions remain the SQL privilege boundary. Credentials and permissions
 are checked on every tool call, including existing SSE sessions after revocation.
 
