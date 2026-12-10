@@ -1,6 +1,12 @@
 package config
 
-import "testing"
+import (
+	"crypto/rand"
+	"strings"
+	"testing"
+
+	"github.com/longkeyy/sqlx-mcp-server/internal/adminauth"
+)
 
 func TestParseConfigUsesDBURLAsDSN(t *testing.T) {
 	config, err := parseConfig(nil, map[string]string{
@@ -104,6 +110,91 @@ func TestParseConfigUsesAuthToken(t *testing.T) {
 	}
 	if config.AuthToken != "cli-token" {
 		t.Fatalf("expected CLI auth token to win, got %q", config.AuthToken)
+	}
+}
+
+func TestParseConfigUsesAdminToken(t *testing.T) {
+	envToken, cliToken := rand.Text(), rand.Text()
+	config, err := ParseArgs([]string{"serve"}, map[string]string{envAdminToken: " " + envToken + " "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AdminToken != envToken {
+		t.Fatalf("expected the trimmed admin token from env, got %q", config.AdminToken)
+	}
+
+	config, err = ParseArgs([]string{"serve", "--admin-token", cliToken}, map[string]string{envAdminToken: envToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AdminToken != cliToken {
+		t.Fatalf("expected the CLI admin token to win, got %q", config.AdminToken)
+	}
+
+	config, err = ParseArgs([]string{"serve"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AdminToken != "" {
+		t.Fatalf("expected no admin token by default, got %q", config.AdminToken)
+	}
+}
+
+func TestParseConfigRejectsABadAdminTokenForServe(t *testing.T) {
+	short := strings.Repeat("x", adminauth.MinTokenLength-1)
+	long := strings.Repeat("x", adminauth.MinTokenLength)
+	for name, token := range map[string]string{
+		"too short":    short,
+		"inner space":  long + " " + long,
+		"non-ASCII":    long + "\u00e9",
+		"control 0x7f": long + "\x7f",
+	} {
+		for _, args := range [][]string{
+			{"serve", "--admin-token", token},
+			{"--listen", "127.0.0.1:0", "--dsn", "sqlite://:memory:", "--admin-token", token},
+		} {
+			_, err := ParseArgs(args, nil)
+			if err == nil {
+				t.Fatalf("%s: %v: accepted the admin token", name, args)
+			}
+			if !strings.Contains(err.Error(), "ADMIN_TOKEN") || strings.Contains(err.Error(), long) || strings.Contains(err.Error(), short) {
+				t.Fatalf("%s: %v: the error should name the setting but not echo the token: %v", name, args, err)
+			}
+		}
+		if _, err := ParseArgs([]string{"serve"}, map[string]string{envAdminToken: token}); err == nil {
+			t.Fatalf("%s: accepted ADMIN_TOKEN", name)
+		}
+	}
+
+	// stdio never serves the management API, so a shared .env with a short
+	// token must not stop it.
+	if _, err := ParseArgs([]string{"stdio", "--dsn", "sqlite://:memory:", "--admin-token", short}, nil); err != nil {
+		t.Fatalf("stdio rejected an admin token it does not use: %v", err)
+	}
+}
+
+// One value for both settings would let every MCP client manage the server.
+func TestParseConfigRefusesAnAdminTokenThatIsAlsoTheMCPToken(t *testing.T) {
+	shared := "shared-" + rand.Text()
+	for _, tc := range []struct {
+		args []string
+		env  map[string]string
+	}{
+		{[]string{"serve", "--auth-token", shared, "--admin-token", shared}, nil},
+		{[]string{"serve"}, map[string]string{envAuthToken: shared, envAdminToken: " " + shared + " "}},
+		{[]string{"serve", "--admin-token", shared}, map[string]string{envAuthToken: shared}},
+	} {
+		_, err := ParseArgs(tc.args, tc.env)
+		if err == nil {
+			t.Fatalf("%v %v: accepted the MCP token as the admin token", tc.args, tc.env)
+		}
+		message := err.Error()
+		if !strings.Contains(message, "ADMIN_TOKEN") || !strings.Contains(message, "AUTH_TOKEN") || strings.Contains(message, shared) {
+			t.Fatalf("the error should name both settings but not echo the token: %v", err)
+		}
+	}
+	if _, err := ParseArgs([]string{"serve", "--auth-token", rand.Text(), "--admin-token", rand.Text()}, nil); err != nil {
+		t.Fatalf("different tokens were refused: %v", err)
 	}
 }
 

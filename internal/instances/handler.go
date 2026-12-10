@@ -94,8 +94,8 @@ func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	// Browsers send Origin on cross-site writes. Only same-origin writes are
-	// honoured; requests without an Origin (CLI, curl) are allowed because the
-	// admin listener is expected to be on a trusted network.
+	// honoured; requests without an Origin (CLI, curl) are allowed, since serve
+	// mounts this API behind the admin token check.
 	if isWriteMethod(r.Method) && !originAllowed(r) {
 		m.writeError(w, r, httpError{status: http.StatusForbidden, message: "cross-origin request denied"})
 		return

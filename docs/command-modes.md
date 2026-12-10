@@ -26,6 +26,7 @@ resolved the configuration.
 | `--listen` | `LISTEN` | HTTP bind address for `serve` |
 | `--data-dir` | `DATA_DIR` | Directory for the instance and token stores |
 | `--auth-token` | `AUTH_TOKEN` | Legacy MCP token with execute permission |
+| `--admin-token` | `ADMIN_TOKEN` | Management API token for `serve`: at least 16 visible ASCII characters, other than `AUTH_TOKEN`; empty means `<data-dir>/admin-token` |
 
 Command-line flags win over environment variables. Named databases come from
 `DB_{ID}_URL`, `DB_{ID}_NAME` and `DB_{ID}_MEMO`; `DEFAULT_DB` selects the
@@ -132,7 +133,7 @@ lets an orchestrator keep the container up while an operator repairs a DSN.
 | `/sse` + `/message` | MCP token | Unified gateway, legacy SSE |
 | `/db/{id}/mcp` | MCP token | One instance, Streamable HTTP |
 | `/db/{id}/sse` + `/db/{id}/message` | MCP token | One instance, legacy SSE |
-| `/api/...` | none | Management API used by the UI |
+| `/api/...` | admin token | Management API used by the UI |
 | `/` | none | Embedded management UI |
 
 The unified gateway serves every instance. It provides `list_instances`, and
@@ -172,9 +173,49 @@ MCP routes go through `tokens.Middleware`:
 - `AUTH_TOKEN` is accepted alongside the tokens created in the UI and may run
   `execute`.
 
-`/healthz`, `/api/...` and the UI are outside the middleware. MCP tokens do
-not protect the management API, so bind `serve` to loopback (the default) or a
-trusted network.
+`/healthz`, `/api/...` and the UI are outside this middleware. MCP tokens do
+not open the management API.
+
+### Admin token
+
+`/api/...` goes through `adminauth.Guard.Middleware`, which takes the admin
+token as `Authorization: Bearer <token>` only. It does not read `?token=`, so
+the token stays out of addresses and access logs. A missing or wrong token gets
+401 with `WWW-Authenticate: Bearer realm="sql-mcp-admin"` (plus
+`error="invalid_token"` when a token was presented) and a JSON error body. This
+covers every method and every path under `/api/`, including the 404 for an
+unknown endpoint. The admin token does not open the MCP routes.
+
+`serve` loads the token before it listens. After trimming, a token has at
+least 16 characters, all visible ASCII (`!` to `~`, so no spaces), because the
+UI must be able to send it in a header. It must also differ from `AUTH_TOKEN`,
+or every MCP client holding that token could manage the server.
+
+- `ADMIN_TOKEN` or `--admin-token`, when set, is the token, and the file is
+  neither read nor created. A token that breaks the rules is a configuration
+  error (exit 2). Prefer `ADMIN_TOKEN`: other users of the host can read
+  `--admin-token` in the process list.
+- Otherwise `<data-dir>/admin-token` holds it. On first start `serve` creates
+  the file, failing if it already exists, with mode `0600` and a random
+  `sqladmin_` token (256 bits). Later starts read it back. If the file grants
+  access to group or other users, `serve` removes that access; it never
+  widens the mode. Delete the file and restart to rotate the token. When two
+  servers start on the same directory at once, the one that loses the race
+  waits up to a second for the other's file and then uses the same token.
+- A token file that is not a regular file, cannot be read or created, or
+  holds a token that breaks the rules stops `serve` with
+  `Startup error: admin token: ...` (exit 1). `serve` never falls back to an
+  open management API.
+
+The guard keeps only the SHA-256 digest of the token and compares digests in
+constant time. The log says where the token came from and names the file, but
+never prints the token.
+
+The UI keeps the token in the browser's local storage and sends it in the
+header. When storage refuses the write, the token lasts until the page is
+closed. The prompt refuses a token with characters a browser cannot send in a
+header and says so. **Sign out** removes the token, clears everything loaded
+with it and drops the replies to requests still in flight.
 
 ## Failure behaviour
 
@@ -186,6 +227,7 @@ trusted network.
 | Instance deleted while a session is open | that session's tool calls fail with a tool error |
 | Invalid DSN or unreachable database | tool error `instance "x" is unavailable: ...` for calls that target it; other instances are unaffected |
 | Token store unavailable | 503 on MCP routes |
+| Missing or wrong admin token | 401 on `/api/...` |
 | Any of the above | `/healthz` → 200 |
 
 A failed connection is not cached: the next call that targets the instance
@@ -199,15 +241,20 @@ that passed authentication see these errors.
 
 ## Data directory
 
-`serve` keeps two SQLite stores in the data directory, both created with mode
+`serve` keeps three files in the data directory, all created with mode
 `0600`:
 
 - `instances.sqlite`: instances created in the UI and the saved default.
 - `tokens.sqlite`: token digests (never the tokens themselves) and whether
   authentication has been turned on.
+- `admin-token`: the generated admin token, in plain text so that you can
+  read it. `serve` does not create it while `ADMIN_TOKEN` or `--admin-token` is
+  set, and ignores one generated earlier, which works again once the setting
+  is removed; delete it to retire that token.
 
 Back up the directory as a whole. Deleting `tokens.sqlite` drops every token
 and returns MCP routes to anonymous access unless `AUTH_TOKEN` is set.
+Deleting `admin-token` makes the next start generate a new admin token.
 
 ## Secret handling
 
@@ -221,6 +268,8 @@ and returns MCP routes to anonymous access unless `AUTH_TOKEN` is set.
   parsing errors are wrapped with it where they are created.
 - Duplicate `DB_{ID}_URL` ids are reported by variable name, never by value.
 - Tokens are shown once, at creation, and stored as SHA-256 digests.
+- The admin token is never logged; the log names its source or its file. In
+  memory the server keeps only its SHA-256 digest.
 - Credentials come from flags, the environment, or `.env` for local
   development; nothing is hardcoded. Tests generate their tokens at run time.
 
@@ -228,30 +277,37 @@ and returns MCP routes to anonymous access unless `AUTH_TOKEN` is set.
 
 - Connection timeouts are the driver defaults: the first call to a database
   on an unroutable host can wait for the driver's timeout.
-- The management API and UI have no login. Anyone who can reach the port can
-  manage instances and tokens and browse table metadata.
+- The admin token is one shared credential: there are no user accounts,
+  roles or audit trail, and anyone who has it can manage instances and tokens
+  and browse table metadata.
+- The UI keeps the admin token in local storage, where any script running on
+  the same origin can read it.
+- Neither the admin token nor MCP tokens are encrypted in transit; `serve`
+  speaks plain HTTP. Use a TLS reverse proxy or a VPN for remote access.
 - A token can reach every instance.
 - `?token=` puts the credential in the URL, where proxies and access logs can
   record it. Prefer the `Authorization` header.
 
 ## Assembly
 
-`runManagedServe` (`cmd/sql-mcp/management.go`) opens the stores and the
-listener and handles shutdown. The routes are assembled by two helpers that
-the tests use as well:
+`runManagedServe` (`cmd/sql-mcp/management.go`) opens the stores, loads the
+admin token with `adminauth.Load`, opens the listener and handles shutdown.
+The routes are assembled by two helpers that the tests use as well:
 
 - `newManagedRouter(manager, auth)` builds the `routing.Router` over the
   instance manager. Its authorizer runs `auth.Authorize` on every tool call
   with the token that the middleware put in the request context.
-- `newManagedHandler(manager, auth, router)` builds the `ServeMux`. It also
-  returns the function that shutdown calls to cancel the GET requests in
+- `newManagedHandler(manager, auth, router, guard)` builds the `ServeMux`. It
+  also returns the function that shutdown calls to cancel the GET requests in
   flight, which ends the long-lived streams. It mounts:
   - `/healthz`;
-  - `/api/tokens` on the token store;
-  - `/api/instances`, `/api/settings` and `/api/connection/test` on the
-    instance manager, except `/api/instances/{id}/objects`, which the router
-    serves through calls that cannot run SQL;
-  - a JSON 404 for any other `/api/` path;
+  - `/api/` behind `guard.Middleware`, the admin token check. Behind it, a
+    second `ServeMux` holds:
+    - `/api/tokens` on the token store;
+    - `/api/instances`, `/api/settings` and `/api/connection/test` on the
+      instance manager, except `/api/instances/{id}/objects`, which the
+      router serves through calls that cannot run SQL;
+    - a JSON 404 for any other `/api/` path;
   - `/mcp`, `/sse`, `/message` and `/db/` behind `tokens.Middleware`;
   - the UI at `/`. `ServeMux` prefers longer patterns, so the UI never shadows
     an API or MCP route.
@@ -262,13 +318,27 @@ The `Dockerfile` runs `serve --data-dir /app/data` with `LISTEN=:8088`, because
 inside a container the server has to bind every interface; the process default
 stays loopback. `docker-compose.yml` mounts `./data` on `/app/data`, so the
 stores and the default SQLite database survive restarts, and publishes port
-8088 on every host interface. Since the management API has no login, publish
-that port only on a trusted network.
+8088 on every host interface. The admin token protects the management API;
+the container generates it in `/app/data/admin-token`, which is
+`./data/admin-token` on the host, unless `ADMIN_TOKEN` is set. On Linux the
+file belongs to root, so read it with
+`docker compose exec sql-mcp cat /app/data/admin-token`. Without TLS, publish
+the port only on a trusted network.
 
 ## Tests
 
 - `internal/config/command_test.go`: command parsing, precedence, legacy
   detection, notices, data-dir preparation and usage text.
+- `internal/config/config_test.go`: the admin token setting in `serve`, with
+  refused tokens (too short, spaces, other characters, equal to `AUTH_TOKEN`)
+  and `stdio` ignoring it.
+- `internal/adminauth/adminauth_test.go`: where the admin token comes from,
+  the generated file (format, mode `0600`, reuse, an edited token, group and
+  other access removed but a mode never widened, an existing file never
+  replaced), two servers creating the file at once, refused tokens and files,
+  and the middleware's answers to missing, wrong and right tokens.
+- `internal/adminauth/adminauth_unix_test.go`: a FIFO at the token path is
+  refused without blocking.
 - `internal/dsn/mask_test.go`: masking and redaction.
 - `internal/config/mask_test.go`: the duplicate-id error names variables, not
   values.
@@ -278,14 +348,19 @@ that port only on a trusted network.
   databases, token enforcement on every MCP route, Streamable HTTP against
   SQLite fixtures, the exact SSE `endpoint` events, and the management API
   (instance and token lists, metadata through the router, the JSON 404 for
-  unknown paths). It also checks that environment instances are read-only and
-  that the metadata API rejects bad parameters.
+  unknown paths). It also checks that environment instances are read-only,
+  that the metadata API rejects bad parameters, that every `/api/` route and
+  method refuses a missing or wrong admin token without changing state, and
+  that neither kind of token opens the other's routes.
 - `cmd/sql-mcp/serve_test.go`: shutdown ends open SSE streams instead of
   force-closing them at the deadline.
 - `cmd/sql-mcp/main_test.go`: exit codes, stdout purity in stdio, `LISTEN`
   being ignored by stdio, cancellation, a store error in stdio reaching the
   log, serve startup and shutdown with `--data-dir`, `--dsn` databases and
-  `--auth-token` wired into serve, listen conflicts and the legacy notice.
+  `--auth-token` wired into serve, listen conflicts and the legacy notice. For
+  the admin token: generating and reusing the file without logging the token,
+  `ADMIN_TOKEN` taking precedence, and refusing to start with a short token,
+  an unusable file or a file holding `AUTH_TOKEN`.
 - `internal/routing/routing_test.go`: gateway and fixed-endpoint routing,
   per-call authorization, unknown and failed instances, and DSN secrets kept
   out of tool errors.

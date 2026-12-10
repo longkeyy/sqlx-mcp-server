@@ -16,6 +16,11 @@ services:
       # database and is not bound to it; see README "Multi-Database Routing".
       - DEFAULT_DB=${DEFAULT_DB:-${DEFAULT_DATABASE:-}}
       - AUTH_TOKEN=${AUTH_TOKEN:-}
+      # Admin token for the management UI and API: at least 16 visible ASCII
+      # characters, other than AUTH_TOKEN. When empty, serve generates one in
+      # /app/data/admin-token (./data/admin-token here); read it with:
+      # docker compose exec sql-mcp cat /app/data/admin-token
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       # Optional multi-database routes:
       # - DB_APP_URL=sqlite:///app/data/app.db
       # - DB_APP_NAME=app-db

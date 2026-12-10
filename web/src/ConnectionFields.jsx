@@ -13,7 +13,9 @@ import {
   liveConnection,
   suggestions,
 } from "./connection.mjs";
-export default function ConnectionFields({ form, set }) {
+// request sends a management API call and returns the response; see
+// adminApi.mjs.
+export default function ConnectionFields({ form, set, request }) {
   const c = form.connection || blank();
   const [result, R] = useState(null),
     [loading, L] = useState(false),
@@ -50,15 +52,12 @@ export default function ConnectionFields({ form, set }) {
           throw Error(form.parseError || "Enter a valid connection string");
         parseDSN(form.dsn);
       }
-      const response = await fetch(
+      const response = await request(
         unchanged
-          ? "/api/instances/" + encodeURIComponent(form.id) + "/test"
-          : "/api/connection/test",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: unchanged ? undefined : JSON.stringify({ dsn: form.dsn }),
-        },
+          ? "/instances/" + encodeURIComponent(form.id) + "/test"
+          : "/connection/test",
+        "POST",
+        unchanged ? undefined : { dsn: form.dsn },
       );
       const data = await response.json();
       if (id !== serial.current) return;

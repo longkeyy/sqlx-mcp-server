@@ -27,8 +27,8 @@ const (
 // The plaintext token appears only in the POST response. Errors are JSON
 // objects {"error":"..."}. Unsafe requests from cross-origin browsers are
 // rejected with 403; direct clients without Origin/Sec-Fetch-Site are allowed.
-// The API has no login of its own, so it must only be exposed on a trusted
-// (by default loopback) admin listener.
+// The API has no login of its own: serve mounts it behind the admin token
+// check (internal/adminauth).
 func (m *Manager) Handler() http.Handler {
 	return m.handler
 }

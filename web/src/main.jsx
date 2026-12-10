@@ -1,5 +1,12 @@
 import ConnectionFields from "./ConnectionFields.jsx";
 import {
+  AuthRequired,
+  SignedOut,
+  createAdminApi,
+  isSendableToken,
+  storageTokenStore,
+} from "./adminApi.mjs";
+import {
   newInstance,
   buildDSN,
   parseDSN,
@@ -20,17 +27,33 @@ import {
 } from "antd";
 import "antd/dist/reset.css";
 import "./style.css";
-async function api(path, method = "GET", body) {
-  const r = await fetch("/api" + path, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = r.status === 204 ? {} : await r.json();
-  if (!r.ok) throw Error(data.error || "Request failed");
-  return data;
+// The admin token stays in this browser until sign-out. Reading localStorage
+// can throw when site data is blocked; the store then keeps it in memory.
+let browserStorage;
+try {
+  browserStorage = window.localStorage;
+} catch {
+  browserStorage = undefined;
 }
+const tokenStore = storageTokenStore(browserStorage);
 function App() {
+  // login holds the open token prompt: why it is shown and how to answer it.
+  const [login, setLogin] = S(null),
+    [adminToken, setAdminToken] = S(""),
+    [authNeeded, setAuthNeeded] = S(false);
+  const client = useRef(null),
+    tokenInput = useRef(null);
+  client.current ??= createAdminApi({
+    fetch: (url, init) => window.fetch(url, init),
+    store: tokenStore,
+    login: (reason) => new Promise((resolve) => setLogin({ reason, resolve })),
+  });
+  const { api, request, signOut: forgetToken } = client.current;
+  function answerLogin(token) {
+    login?.resolve(token);
+    setLogin(null);
+    setAdminToken("");
+  }
   const savingRef = useRef(false);
   const [saving, savingState] = S(false);
   const [view, V] = S(location.pathname === "/tokens" ? "tokens" : "instances"),
@@ -49,10 +72,29 @@ function App() {
   async function run(fn) {
     try {
       E("");
+      setAuthNeeded(false);
       await fn();
     } catch (e) {
+      // A reply that arrived after sign-out is dropped without a message.
+      if (e instanceof SignedOut) return;
       E(e.message);
+      setAuthNeeded(e instanceof AuthRequired);
     }
+  }
+  // signOut forgets the token and everything loaded with it. Replies to
+  // requests still in flight are dropped, so nothing comes back on screen.
+  function signOut() {
+    forgetToken();
+    I([]);
+    T([]);
+    D("");
+    ST({});
+    B(null);
+    O([]);
+    C("");
+    CL(null);
+    Q("");
+    run(load);
   }
   async function load() {
     const [a, b, c] = await Promise.all([
@@ -84,6 +126,10 @@ function App() {
     Q("");
     history.pushState({}, "", "/" + v);
   }
+  // The token typed in the prompt; browsers can only send visible ASCII in
+  // a header.
+  const typedToken = adminToken.trim(),
+    typedUnsendable = typedToken !== "" && !isSendableToken(typedToken);
   async function listing(id, cur = "", group = "") {
     const p = new URLSearchParams({ page_size: "1000" });
     if (cur) p.set("cursor", cur);
@@ -110,6 +156,9 @@ function App() {
           <Button data-testid="nav-tokens" onClick={() => nav("tokens")}>
             Access tokens
           </Button>
+          <Button data-testid="admin-sign-out" onClick={signOut}>
+            Sign out
+          </Button>
         </Space>
       </header>
       {error && (
@@ -117,6 +166,17 @@ function App() {
           type="error"
           showIcon
           message={error}
+          action={
+            authNeeded && (
+              <Button
+                size="small"
+                data-testid="admin-sign-in"
+                onClick={() => run(load)}
+              >
+                Sign in
+              </Button>
+            )
+          }
           closable
           onClose={() => E("")}
         />
@@ -393,7 +453,7 @@ function App() {
             </label>
             {form.kind === "instance" ? (
               <>
-                <ConnectionFields form={form} set={F} />
+                <ConnectionFields form={form} set={F} request={request} />
                 <label>
                   Notes
                   <Input
@@ -452,6 +512,64 @@ function App() {
         }
       >
         This removes the selected item.
+      </Modal>
+      <Modal
+        open={!!login}
+        title="Enter the admin token"
+        onCancel={() => answerLogin(null)}
+        // The dialog takes focus when it opens; hand it to the token field so
+        // the user can type, or press Escape, right away.
+        afterOpenChange={(open) => open && tokenInput.current?.focus()}
+        footer={null}
+        destroyOnHidden
+      >
+        {login?.reason === "invalid" && (
+          <Alert
+            type="error"
+            showIcon
+            data-testid="admin-token-rejected"
+            message="That admin token was not accepted."
+          />
+        )}
+        <p>
+          The management UI needs the admin token. Unless ADMIN_TOKEN is set,
+          the server keeps it in the file <code>admin-token</code> in its data
+          directory (<code>./data/admin-token</code> by default).
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (typedToken && !typedUnsendable) answerLogin(adminToken);
+          }}
+        >
+          <label>
+            Admin token
+            <Input.Password
+              ref={tokenInput}
+              autoComplete="current-password"
+              data-testid="admin-token-input"
+              value={adminToken}
+              onChange={(e) => setAdminToken(e.target.value)}
+            />
+          </label>
+          {typedUnsendable && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="admin-token-unsendable"
+              message="Admin tokens use only visible ASCII characters, without spaces. Check the value for stray characters."
+            />
+          )}
+          <p>This browser keeps the token until you sign out.</p>
+          <Button
+            type="primary"
+            htmlType="submit"
+            disabled={!typedToken || typedUnsendable}
+            data-testid="admin-token-submit"
+          >
+            Sign in
+          </Button>
+        </form>
       </Modal>
     </main>
   );

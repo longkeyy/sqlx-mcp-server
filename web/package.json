@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "ls src/*.test.mjs > /dev/null && node --test src/*.test.mjs"
+    "test": "ls src/*.test.mjs > /dev/null && node --test --test-timeout=30000 src/*.test.mjs"
   },
   "dependencies": {
     "antd": "5.27.6",

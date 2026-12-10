@@ -225,12 +225,12 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 }
 
 func TestServeHandlesGracefulShutdown(t *testing.T) {
-	handler, endStreams := newTestManagedHandler(t, "", markerDatabase(t, "app"))
+	handler := newTestManagedHandler(t, "", markerDatabase(t, "app"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
-	srv.RegisterOnShutdown(endStreams)
+	srv.RegisterOnShutdown(handler.endStreams)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

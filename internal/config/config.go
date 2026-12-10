@@ -21,6 +21,7 @@ const (
 	envDefaultDatabase      = "DEFAULT_DB"
 	envListen               = "LISTEN"
 	envAuthToken            = "AUTH_TOKEN"
+	envAdminToken           = "ADMIN_TOKEN"
 	envDatabaseMaxOpenConns = "DB_MAX_OPEN_CONNS"
 	envDatabaseMaxIdleConns = "DB_MAX_IDLE_CONNS"
 )
@@ -32,6 +33,9 @@ type AppConfig struct {
 	Name      string
 	Listen    string // HTTP bind address; always empty in stdio mode
 	AuthToken string
+	// AdminToken is the configured management API token, or "" to use the
+	// token file in the data directory. Only serve uses it.
+	AdminToken string
 	// DataDir is the cleaned --data-dir/DATA_DIR value. Parsing never touches
 	// the filesystem; call PrepareDataDir before using it.
 	DataDir string

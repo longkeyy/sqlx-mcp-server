@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -501,20 +504,9 @@ func TestRunServeServesAndShutsDown(t *testing.T) {
 // legacy AUTH_TOKEN (here --auth-token) must protect the MCP routes.
 func TestRunServeWiresDatabasesAndLegacyToken(t *testing.T) {
 	token := randomToken(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	server, _, stop := startServe(t, []string{"serve", "--listen", "127.0.0.1:0", "--dsn", sqliteDSN(t, "wired-marker"),
+		"--auth-token", token, "--data-dir", t.TempDir()}, nil)
 
-	var stdout, stderr lockedBuffer
-	args := []string{"serve", "--listen", "127.0.0.1:0", "--dsn", sqliteDSN(t, "wired-marker"),
-		"--auth-token", token, "--data-dir", t.TempDir()}
-	exit := make(chan int, 1)
-	go func() {
-		exit <- run(ctx, args, nil, nil, &syncWriter{w: &stdout}, &syncWriter{w: &stderr})
-	}()
-
-	base := waitForServeAddress(t, &stderr)
-	waitForHealth(t, base)
-	server := liveServer(base)
 	if resp := doRequest(t, server, http.MethodPost, "/mcp", initializeBody(t), mcpHeaders("")); resp.Code != http.StatusUnauthorized {
 		t.Fatalf("/mcp without the token status=%d, want 401", resp.Code)
 	}
@@ -522,14 +514,181 @@ func TestRunServeWiresDatabasesAndLegacyToken(t *testing.T) {
 	client.initialize(t)
 	assertMarker(t, client, "wired-marker")
 
-	cancel()
-	select {
-	case code := <-exit:
-		if code != exitOK {
-			t.Fatalf("exit code=%d, want %d (stderr=%s)", code, exitOK, stderr.String())
-		}
-	case <-time.After(shutdownTimeout + 5*time.Second):
-		t.Fatal("serve did not shut down")
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+}
+
+// startServe runs the command with args and env in the background and waits
+// until it serves. It returns the running server, its stderr, and stop, which
+// shuts the server down and returns the exit code. The server is stopped when
+// the test ends if stop was not called.
+func startServe(t *testing.T, args []string, env map[string]string) (liveServer, *lockedBuffer, func() int) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stdout, stderr := &lockedBuffer{}, &lockedBuffer{}
+	exit := make(chan int, 1)
+	go func() {
+		exit <- run(ctx, args, env, nil, stdout, stderr)
+	}()
+	var once sync.Once
+	code := -1
+	stop := func() int {
+		once.Do(func() {
+			cancel()
+			select {
+			case code = <-exit:
+			case <-time.After(shutdownTimeout + 5*time.Second):
+				t.Errorf("serve did not shut down; stderr=%s", stderr.String())
+			}
+		})
+		return code
+	}
+	t.Cleanup(func() { stop() })
+
+	base := waitForServeAddress(t, stderr)
+	waitForHealth(t, base)
+	return liveServer(base), stderr, stop
+}
+
+// adminStatus is the status of GET /api/tokens on server with the given
+// bearer token, or with no credentials when token is "".
+func adminStatus(t *testing.T, server http.Handler, token string) int {
+	t.Helper()
+	headers := map[string]string{}
+	if token != "" {
+		headers["Authorization"] = "Bearer " + token
+	}
+	return doRequest(t, server, http.MethodGet, "/api/tokens", nil, headers).Code
+}
+
+// TestRunServeGeneratesAndReusesTheAdminToken starts serve twice without an
+// admin token: the first start writes one to <data-dir>/admin-token with mode
+// 0600, the second reads the same token back. The log names the file and
+// never prints the token.
+func TestRunServeGeneratesAndReusesTheAdminToken(t *testing.T) {
+	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, "admin-token")
+	args := []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}
+
+	server, stderr, stop := startServe(t, args, nil)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the admin token file was not created: %v", err)
+	}
+	token := strings.TrimSpace(string(content))
+	if !regexp.MustCompile(`^sqladmin_[0-9a-f]{64}$`).MatchString(token) {
+		t.Fatalf("generated admin token has an unexpected form (%d characters)", len(token))
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("admin token file mode = %v (err=%v), want 0600", info.Mode().Perm(), err)
+	}
+	if log := stderr.String(); !strings.Contains(log, "Admin token: generated "+path) || strings.Contains(log, token) {
+		t.Fatalf("startup log must name the generated file and not the token: %q", log)
+	}
+	if code := adminStatus(t, server, ""); code != http.StatusUnauthorized {
+		t.Fatalf("/api/tokens without the admin token status=%d, want 401", code)
+	}
+	if code := adminStatus(t, server, token); code != http.StatusOK {
+		t.Fatalf("/api/tokens with the admin token status=%d, want 200", code)
+	}
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+
+	server, stderr, stop = startServe(t, args, nil)
+	if log := stderr.String(); !strings.Contains(log, "Admin token: read from "+path) || strings.Contains(log, token) {
+		t.Fatalf("restart log must name the token file and not the token: %q", log)
+	}
+	if code := adminStatus(t, server, token); code != http.StatusOK {
+		t.Fatalf("/api/tokens with the saved admin token after a restart status=%d, want 200", code)
+	}
+	if again, err := os.ReadFile(path); err != nil || string(again) != string(content) {
+		t.Fatalf("the restart changed the admin token file (err=%v)", err)
+	}
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+}
+
+// TestRunServeUsesTheConfiguredAdminToken sets ADMIN_TOKEN: that token opens
+// the API, no token file is written, and the log does not print the token.
+func TestRunServeUsesTheConfiguredAdminToken(t *testing.T) {
+	dataDir := t.TempDir()
+	token := randomToken(t)
+	server, stderr, stop := startServe(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir},
+		map[string]string{"ADMIN_TOKEN": token})
+
+	if code := adminStatus(t, server, token); code != http.StatusOK {
+		t.Fatalf("/api/tokens with ADMIN_TOKEN status=%d, want 200", code)
+	}
+	if code := adminStatus(t, server, randomToken(t)); code != http.StatusUnauthorized {
+		t.Fatalf("/api/tokens with another token status=%d, want 401", code)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "admin-token")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a configured admin token must not write the token file (stat err=%v)", err)
+	}
+	if log := stderr.String(); !strings.Contains(log, "Admin token: from ADMIN_TOKEN or --admin-token") || strings.Contains(log, token) {
+		t.Fatalf("startup log must name the setting and not the token: %q", log)
+	}
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+}
+
+// TestRunServeRefusesAnUnusableAdminToken checks that serve never starts
+// without a usable admin token: a short configured token is a configuration
+// error, and a token file that is too short or is not a file is a runtime
+// failure. Neither prints the token.
+func TestRunServeRefusesAnAdminTokenFileHoldingTheMCPToken(t *testing.T) {
+	token := randomToken(t)
+	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, "admin-token")
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir, "--auth-token", token}, nil, nil)
+	if result.code != exitRuntime {
+		t.Fatalf("exit=%d, want %d (stderr=%q)", result.code, exitRuntime, result.stderr)
+	}
+	if !strings.Contains(result.stderr, "Startup error: admin token:") || !strings.Contains(result.stderr, path) ||
+		!strings.Contains(result.stderr, "AUTH_TOKEN") || strings.Contains(result.stderr, token) {
+		t.Fatalf("stderr must name the file and AUTH_TOKEN, and not the token: %q", result.stderr)
+	}
+	if strings.Contains(result.stderr, "on http://") {
+		t.Fatalf("serve listened although MCP clients could manage it: %q", result.stderr)
+	}
+}
+
+func TestRunServeRefusesAnUnusableAdminToken(t *testing.T) {
+	short := "short-admin"
+	result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", t.TempDir(), "--admin-token", short}, nil, nil)
+	if result.code != exitUsage || !strings.Contains(result.stderr, "Configuration error") || strings.Contains(result.stderr, short) {
+		t.Fatalf("short --admin-token: exit=%d stderr=%q, want a configuration error without the token", result.code, result.stderr)
+	}
+
+	for name, prepare := range map[string]func(path string) error{
+		"short file": func(path string) error { return os.WriteFile(path, []byte(short+"\n"), 0o600) },
+		"empty file": func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"directory":  func(path string) error { return os.Mkdir(path, 0o700) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			path := filepath.Join(dataDir, "admin-token")
+			if err := prepare(path); err != nil {
+				t.Fatal(err)
+			}
+			result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}, nil, nil)
+			if result.code != exitRuntime {
+				t.Fatalf("exit=%d, want %d (stderr=%q)", result.code, exitRuntime, result.stderr)
+			}
+			if !strings.Contains(result.stderr, "Startup error: admin token:") || !strings.Contains(result.stderr, path) || strings.Contains(result.stderr, short) {
+				t.Fatalf("stderr must name the token file and not its content: %q", result.stderr)
+			}
+			if strings.Contains(result.stderr, "on http://") {
+				t.Fatalf("serve listened without a usable admin token: %q", result.stderr)
+			}
+		})
 	}
 }
 

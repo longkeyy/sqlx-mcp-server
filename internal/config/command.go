@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/longkeyy/sqlx-mcp-server/internal/adminauth"
 )
 
 const (
@@ -59,6 +61,7 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 	flags.StringVar(&values.listen, "listen", "", "HTTP listen address (e.g., :8088 or 127.0.0.1:8088)")
 	flags.StringVar(&values.dataDir, "data-dir", "", "Directory for the instance and token stores")
 	flags.StringVar(&values.authToken, "auth-token", "", "Legacy MCP token with execute permission")
+	flags.StringVar(&values.adminToken, "admin-token", "", "Management API token")
 
 	mode, explicitStdio, err := parseCommand(flags, args)
 	if err != nil {
@@ -80,6 +83,7 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 		DSN:           firstNonEmpty(values.dsn, env[envDatabaseURL]),
 		Name:          firstNonEmpty(values.name, env[envDatabaseName]),
 		AuthToken:     strings.TrimSpace(firstNonEmpty(values.authToken, env[envAuthToken])),
+		AdminToken:    strings.TrimSpace(firstNonEmpty(values.adminToken, env[envAdminToken])),
 		DataDir:       cleanPath(firstNonEmpty(values.dataDir, env[envDataDir])),
 	}
 
@@ -111,6 +115,16 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 			appConfig.Listen = listenEnv
 		default:
 			appConfig.Listen = DefaultServeListen
+		}
+		// The errors name the settings only: the values are credentials.
+		if appConfig.AdminToken != "" {
+			if err := adminauth.CheckToken(appConfig.AdminToken); err != nil {
+				return nil, fmt.Errorf("admin token (%s or --admin-token): %w", envAdminToken, err)
+			}
+			// Otherwise every MCP client could manage the server.
+			if appConfig.AdminToken == appConfig.AuthToken {
+				return nil, fmt.Errorf("admin token (%s or --admin-token) must differ from the MCP token (%s or --auth-token)", envAdminToken, envAuthToken)
+			}
 		}
 	}
 
@@ -240,11 +254,12 @@ func cleanPath(value string) string {
 }
 
 type flagValues struct {
-	dsn       string
-	name      string
-	listen    string
-	dataDir   string
-	authToken string
+	dsn        string
+	name       string
+	listen     string
+	dataDir    string
+	authToken  string
+	adminToken string
 }
 
 func firstNonEmpty(values ...string) string {
@@ -279,12 +294,14 @@ Flags:
   --listen string       HTTP listen address for serve (default: LISTEN, then %s)
   --data-dir string     Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
   --auth-token string   Legacy MCP token with execute permission (default: AUTH_TOKEN)
+  --admin-token string  Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN;
+                        otherwise serve creates <data-dir>/admin-token)
 
 Environment:
   DB_URL, DB_NAME, DB_MEMO, DEFAULT_DB
   DB_{ID}_URL, DB_{ID}_NAME, DB_{ID}_MEMO
   DB_MAX_OPEN_CONNS, DB_MAX_IDLE_CONNS
-  LISTEN, DATA_DIR, AUTH_TOKEN
+  LISTEN, DATA_DIR, AUTH_TOKEN, ADMIN_TOKEN
 
 Exit status:
   0  normal shutdown (also help output)
@@ -299,7 +316,7 @@ Routes (serve):
   POST /db/{id}/mcp     Streamable HTTP MCP bound to one instance
   GET  /db/{id}/sse     Legacy SSE MCP bound to one instance
   POST /db/{id}/message Legacy SSE message endpoint bound to one instance
-       /api/...         Management API used by the UI
+       /api/...         Management API used by the UI; needs the admin token
        /                Management UI
 
 Notes:

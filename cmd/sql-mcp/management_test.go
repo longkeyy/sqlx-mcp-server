@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/longkeyy/sqlx-mcp-server/internal/adminauth"
 	"github.com/longkeyy/sqlx-mcp-server/internal/config"
 	"github.com/longkeyy/sqlx-mcp-server/internal/instances"
 	"github.com/longkeyy/sqlx-mcp-server/internal/routing"
@@ -75,10 +77,24 @@ func TestManagedMetadataAndExternalProtection(t *testing.T) {
 	}
 }
 
+// testHandler is the handler `serve` mounts, with what tests need to drive it.
+type testHandler struct {
+	http.Handler
+	// endStreams ends the long-lived streams, as shutdown does.
+	endStreams func()
+	// adminToken opens the management API.
+	adminToken string
+}
+
+// adminHeaders returns JSON request headers that carry the admin token.
+func (h testHandler) adminHeaders() map[string]string {
+	return map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + h.adminToken}
+}
+
 // newTestManagedHandler builds the handler `serve` mounts, over fresh stores in
-// a temporary data directory with the given env-style databases. It returns
-// the handler and the function that ends long-lived streams at shutdown.
-func newTestManagedHandler(t *testing.T, legacyToken string, databases ...config.DatabaseConfig) (http.Handler, func()) {
+// a temporary data directory with the given env-style databases and a random
+// admin token.
+func newTestManagedHandler(t *testing.T, legacyToken string, databases ...config.DatabaseConfig) testHandler {
 	t.Helper()
 	dataDir := t.TempDir()
 	manager, err := instances.Open(dataDir)
@@ -97,7 +113,13 @@ func newTestManagedHandler(t *testing.T, legacyToken string, databases ...config
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { router.Close() })
-	return newManagedHandler(manager, auth, router)
+	adminToken := randomToken(t)
+	guard, err := adminauth.Load(adminToken, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, endStreams := newManagedHandler(manager, auth, router, guard)
+	return testHandler{Handler: handler, endStreams: endStreams, adminToken: adminToken}
 }
 
 // markerDatabase is an env-style database whose marker table holds id+"-marker".
@@ -108,7 +130,7 @@ func markerDatabase(t *testing.T, id string) config.DatabaseConfig {
 
 func TestManagedHandlerServesHealthzWithoutDatabases(t *testing.T) {
 	token := randomToken(t)
-	handler, _ := newTestManagedHandler(t, token)
+	handler := newTestManagedHandler(t, token)
 
 	// Liveness works without credentials even when auth is enabled.
 	resp := doRequest(t, handler, http.MethodGet, "/healthz", nil, nil)
@@ -139,7 +161,7 @@ func TestManagedHandlerServesHealthzWithoutDatabases(t *testing.T) {
 
 func TestManagedHandlerRequiresTokenOnMCPRoutes(t *testing.T) {
 	token := randomToken(t)
-	handler, _ := newTestManagedHandler(t, token, markerDatabase(t, "app"))
+	handler := newTestManagedHandler(t, token, markerDatabase(t, "app"))
 
 	for _, path := range []string{"/mcp", "/sse", "/message", "/db/app/mcp", "/db/app/sse", "/db/app/message"} {
 		for _, presented := range []string{"", randomToken(t)} {
@@ -162,7 +184,7 @@ func TestManagedHandlerRequiresTokenOnMCPRoutes(t *testing.T) {
 // handler serve mounts: the instance and token APIs, metadata read through the
 // router, and the JSON 404 for unknown endpoints.
 func TestManagedHandlerServesTheManagementAPI(t *testing.T) {
-	handler, _ := newTestManagedHandler(t, "", markerDatabase(t, "app"))
+	handler := newTestManagedHandler(t, "", markerDatabase(t, "app"))
 
 	var list struct {
 		Instances []struct {
@@ -193,7 +215,7 @@ func TestManagedHandlerServesTheManagementAPI(t *testing.T) {
 	decodeAPIResponse(t, handler, "/api/tokens", &tokenList)
 
 	for _, path := range []string{"/api/", "/api/nope", "/api/instances/app/nope"} {
-		resp := doRequest(t, handler, http.MethodGet, path, nil, nil)
+		resp := doRequest(t, handler, http.MethodGet, path, nil, handler.adminHeaders())
 		if resp.Code != http.StatusNotFound {
 			t.Fatalf("GET %s status=%d, want 404", path, resp.Code)
 		}
@@ -209,10 +231,11 @@ func TestManagedHandlerServesTheManagementAPI(t *testing.T) {
 	}
 }
 
-// decodeAPIResponse GETs path, requires 200 with a JSON body and decodes it.
-func decodeAPIResponse(t *testing.T, handler http.Handler, path string, target any) {
+// decodeAPIResponse GETs path with the admin token, requires 200 with a JSON
+// body and decodes it.
+func decodeAPIResponse(t *testing.T, handler testHandler, path string, target any) {
 	t.Helper()
-	resp := doRequest(t, handler, http.MethodGet, path, nil, nil)
+	resp := doRequest(t, handler, http.MethodGet, path, nil, handler.adminHeaders())
 	if resp.Code != http.StatusOK {
 		t.Fatalf("GET %s status=%d body=%s", path, resp.Code, resp.Body.String())
 	}
@@ -228,7 +251,7 @@ func decodeAPIResponse(t *testing.T, handler http.Handler, path string, target a
 // SSE stream announces, including the token query a client connected with.
 func TestManagedHandlerSSEEndpointEvents(t *testing.T) {
 	token := randomToken(t)
-	handler, _ := newTestManagedHandler(t, token, markerDatabase(t, "app"))
+	handler := newTestManagedHandler(t, token, markerDatabase(t, "app"))
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
@@ -274,4 +297,131 @@ func sseEndpoint(t *testing.T, target, bearer string) string {
 		t.Fatalf("GET %s content type = %q", target, contentType)
 	}
 	return readEndpointEvent(t, resp.Body)
+}
+
+// apiRoutes holds a path under every /api route the handler mounts, including
+// the unknown-endpoint fallback.
+var apiRoutes = []string{
+	"/api/", "/api/nope",
+	"/api/tokens", "/api/tokens/1",
+	"/api/connection/test", "/api/connection/test/",
+	"/api/settings", "/api/settings/default",
+	"/api/instances", "/api/instances/app",
+	"/api/instances/app/objects", "/api/instances/app/objects/describe",
+}
+
+// TestManagedHandlerRequiresTheAdminTokenOnTheAPI sends every method to every
+// /api route. Only "Authorization: Bearer <admin token>" gets through: no
+// credentials, a wrong token, an MCP token, a token in the query and a header
+// without the Bearer scheme all get 401, and a refused request changes nothing.
+func TestManagedHandlerRequiresTheAdminTokenOnTheAPI(t *testing.T) {
+	mcpToken := randomToken(t)
+	handler := newTestManagedHandler(t, mcpToken, markerDatabase(t, "app"), markerDatabase(t, "other"))
+	bearer := func(token string) map[string]string {
+		return map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + token}
+	}
+	refusals := []struct {
+		name    string
+		query   string
+		headers map[string]string
+		invalid bool
+	}{
+		{name: "no credentials"},
+		{name: "wrong token", headers: bearer(randomToken(t)), invalid: true},
+		{name: "MCP token", headers: bearer(mcpToken), invalid: true},
+		{name: "admin token in the query", query: "?token=" + url.QueryEscape(handler.adminToken)},
+		{name: "MCP token in the query", query: "?token=" + url.QueryEscape(mcpToken)},
+		{name: "admin token without the scheme", headers: map[string]string{"Authorization": handler.adminToken}},
+		{name: "admin token as basic credentials", headers: map[string]string{"Authorization": "Basic " + handler.adminToken}},
+	}
+	// Reaching the API, this body would create a token and an instance and
+	// make "other" the default instance.
+	body, err := json.Marshal(map[string]any{
+		"name": "intruder", "allow_execute": true,
+		"id": "intruder", "dsn": sqliteDSN(t, "intruder"),
+		"instance": "other",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	state := func() string {
+		var out strings.Builder
+		for _, path := range []string{"/api/tokens", "/api/instances", "/api/settings"} {
+			resp := doRequest(t, handler, http.MethodGet, path, nil, handler.adminHeaders())
+			if resp.Code != http.StatusOK {
+				t.Fatalf("GET %s with the admin token: status=%d body=%s", path, resp.Code, resp.Body.String())
+			}
+			out.WriteString(resp.Body.String())
+		}
+		return out.String()
+	}
+	before := state()
+	if strings.Contains(before, `"default_instance":"other"`) {
+		t.Fatalf("test setup: other is already the default: %s", before)
+	}
+
+	for _, path := range apiRoutes {
+		for _, method := range methods {
+			for _, refusal := range refusals {
+				resp := doRequest(t, handler, method, path+refusal.query, bytes.NewReader(body), refusal.headers)
+				if resp.Code != http.StatusUnauthorized {
+					t.Fatalf("%s %s with %s: status=%d, want 401 (body=%s)", method, path, refusal.name, resp.Code, resp.Body.String())
+				}
+				challenge := resp.Header().Get("WWW-Authenticate")
+				if !strings.HasPrefix(challenge, `Bearer realm="sql-mcp-admin"`) || strings.Contains(challenge, "invalid_token") != refusal.invalid {
+					t.Fatalf("%s %s with %s: challenge = %q", method, path, refusal.name, challenge)
+				}
+				var errorBody struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(resp.Body.Bytes(), &errorBody); err != nil || errorBody.Error == "" {
+					t.Fatalf("%s %s with %s: body is not a JSON error: %q", method, path, refusal.name, resp.Body.String())
+				}
+			}
+		}
+	}
+	if after := state(); after != before {
+		t.Fatalf("refused requests changed the management state:\nbefore %s\nafter  %s", before, after)
+	}
+
+	// With the admin token every route answers; what it answers is the API's
+	// business, and the API tests cover it.
+	for _, path := range apiRoutes {
+		for _, method := range methods {
+			resp := doRequest(t, handler, method, path, bytes.NewReader(body), handler.adminHeaders())
+			if resp.Code == http.StatusUnauthorized {
+				t.Fatalf("%s %s with the admin token: status=401 (body=%s)", method, path, resp.Body.String())
+			}
+		}
+	}
+	if after := state(); !strings.Contains(after, `"default_instance":"other"`) || !strings.Contains(after, "intruder") {
+		t.Fatalf("requests with the admin token did not reach the API: %s", after)
+	}
+}
+
+// TestManagedHandlerKeepsTheAdminTokenOffMCP checks that the admin token is not
+// an MCP credential, and that the UI and the liveness probe need no token.
+func TestManagedHandlerKeepsTheAdminTokenOffMCP(t *testing.T) {
+	handler := newTestManagedHandler(t, randomToken(t), markerDatabase(t, "app"))
+
+	for _, path := range []string{"/mcp", "/sse", "/message", "/db/app/mcp", "/db/app/sse", "/db/app/message"} {
+		if resp := doRequest(t, handler, http.MethodPost, path, initializeBody(t), mcpHeaders(handler.adminToken)); resp.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with the admin token as bearer: status=%d, want 401", path, resp.Code)
+		}
+		query := path + "?token=" + url.QueryEscape(handler.adminToken)
+		if resp := doRequest(t, handler, http.MethodPost, query, initializeBody(t), mcpHeaders("")); resp.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with the admin token in the query: status=%d, want 401", path, resp.Code)
+		}
+	}
+
+	for _, path := range []string{"/", "/healthz"} {
+		resp := doRequest(t, handler, http.MethodGet, path, nil, nil)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET %s without a token: status=%d, want 200", path, resp.Code)
+		}
+	}
+	if resp := doRequest(t, handler, http.MethodGet, "/", nil, nil); !strings.Contains(resp.Body.String(), "<html") {
+		t.Fatalf("GET / did not serve the UI: %.200q", resp.Body.String())
+	}
 }
