@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1471,6 +1472,33 @@ func TestFixedEndpointWorksWithoutConnecting(t *testing.T) {
 	}
 	if strings.Contains(toolErrorText(payload), "secret") {
 		t.Fatalf("error leaked credentials: %s", toolErrorText(payload))
+	}
+}
+
+// TestFailedInstanceErrorsDoNotLeakDSN uses a DSN that cannot be parsed. URL
+// parse errors echo their input, so only redaction keeps the password and the
+// query secret out of the tool error.
+func TestFailedInstanceErrorsDoNotLeakDSN(t *testing.T) {
+	password, querySecret := rand.Text(), rand.Text()
+	registry := newMemRegistry()
+	registry.put("broken", "postgres://app:"+password+"@db.internal/app%zz?password="+querySecret)
+	h := newHarness(t, registry)
+	for _, tc := range []struct {
+		path      string
+		arguments map[string]any
+	}{
+		{"/mcp", map[string]any{"instance": "broken", "sql": "SELECT 1"}},
+		{"/db/broken/mcp", map[string]any{"sql": "SELECT 1"}},
+	} {
+		text := toolErrorText(h.client(t, tc.path, nil).mustFail(t, toolQuery, tc.arguments))
+		if !strings.Contains(text, "invalid DSN") {
+			t.Fatalf("%s: expected an invalid DSN error, got %q", tc.path, text)
+		}
+		for _, secret := range []string{password, querySecret} {
+			if strings.Contains(text, secret) {
+				t.Fatalf("%s: error leaks a credential: %q", tc.path, text)
+			}
+		}
 	}
 }
 

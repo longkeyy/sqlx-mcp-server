@@ -442,7 +442,7 @@ func TestRunServeServesAndShutsDown(t *testing.T) {
 	base := waitForServeAddress(t, &stderr)
 	waitForHealth(t, base)
 
-	// The static instance answers MCP over the legacy default route.
+	// The unified gateway answers MCP on /mcp.
 	resp, err := http.Post(base+"/mcp", "application/json", initializeBody(t))
 	if err != nil {
 		t.Fatal(err)

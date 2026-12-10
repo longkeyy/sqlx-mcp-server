@@ -142,25 +142,3 @@ func MountHTTPServers(mux *http.ServeMux, apps map[string]*AppServer, defaultID 
 	}
 	return nil
 }
-
-func MountSSEServers(mux *http.ServeMux, apps map[string]*AppServer, defaultID string) error {
-	defaultApp, err := GetDefaultApp(apps, defaultID)
-	if err != nil {
-		return err
-	}
-	defaultSSE := mcpserver.NewSSEServer(defaultApp.mcpServer, mcpserver.WithAppendQueryToMessageEndpoint())
-	mux.Handle("/sse", defaultSSE)
-	mux.Handle("/message", defaultSSE)
-
-	for id, app := range apps {
-		sse := mcpserver.NewSSEServer(
-			app.mcpServer,
-			mcpserver.WithSSEEndpoint("/db/"+id+"/sse"),
-			mcpserver.WithMessageEndpoint("/db/"+id+"/message"),
-			mcpserver.WithAppendQueryToMessageEndpoint(),
-		)
-		mux.Handle("/db/"+id+"/sse", sse)
-		mux.Handle("/db/"+id+"/message", sse)
-	}
-	return nil
-}
