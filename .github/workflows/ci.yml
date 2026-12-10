@@ -94,6 +94,8 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
+        # Job defaults replace the workflow defaults, so repeat the shell.
+        shell: bash
         working-directory: web
     steps:
       - uses: actions/checkout@v7
@@ -116,10 +118,14 @@ jobs:
       - name: Check the embedded assets match web/
         # The binary embeds internal/webui/assets, which is committed so a plain
         # go build needs no Node. A change under web/ must come with the rebuilt
-        # bundle. git status lists both changed files and new hashed file names.
+        # bundle. git status lists changed files and new hashed file names;
+        # --ignored also lists build output that .gitignore would keep out of a
+        # commit. The index.html check keeps a moved output directory from
+        # passing as "no changes".
         working-directory: .
         run: |
-          changes="$(git status --porcelain -- internal/webui/assets)"
+          test -f internal/webui/assets/index.html
+          changes="$(git status --porcelain --ignored -- internal/webui/assets)"
           if [ -n "$changes" ]; then
             echo "::error::internal/webui/assets is out of date. Run npm ci && npm run build in web/ and commit the result."
             echo "$changes"

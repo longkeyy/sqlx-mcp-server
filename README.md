@@ -603,7 +603,7 @@ The `web` job checks the management UI with Node 24:
 ```bash
 cd web
 npm ci
-npm test                                     # unit tests in src/*.test.mjs
+npm test                                     # unit tests in src/*.test.mjs; fails if there are none
 npm run build                                # rewrites internal/webui/assets
 git status --porcelain -- ../internal/webui/assets   # must print nothing
 ```
