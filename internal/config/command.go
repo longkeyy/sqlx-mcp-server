@@ -295,17 +295,16 @@ Usage:
   sql-mcp help              Show this help
 
 Flags:
-  --dsn string          Database DSN (default: DB_URL, or DB_{ID}_URL)
-  --name string         Instance display name (default: DB_NAME)
-  --instance string     Instance ID to serve over stdio (default: the configured or saved default)
-  --listen string       HTTP listen address for serve (default: LISTEN, then %s)
-  --data-dir string     Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
-  --auth-token string   Legacy MCP token with execute permission (default: AUTH_TOKEN)
-  --admin-token string  Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN;
-                        otherwise serve creates <data-dir>/admin-token)
+  --dsn string            Database DSN (default: DB_URL, or DB_{ID}_URL)
+  --name string           Instance display name (default: DB_NAME)
+  --instance string       Instance ID to serve over stdio (default: the configured or saved default)
+  --listen string         HTTP listen address for serve (default: LISTEN, then %s)
+  --data-dir string       Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
+  --auth-token string     Legacy MCP token with execute permission (default: AUTH_TOKEN)
+  --admin-token string    Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN;
+                          otherwise serve creates <data-dir>/admin-token)
   --allowed-hosts string  Host headers the MCP routes accept besides loopback names, comma-separated
-                        host or host:port entries (default: ALLOWED_HOSTS; see "Reverse proxy" in the README)
-
+                          host or host:port entries (default: ALLOWED_HOSTS; see "Reverse proxy" in the README)
 Environment:
   DB_URL, DB_NAME, DB_MEMO, DEFAULT_DB
   DB_{ID}_URL, DB_{ID}_NAME, DB_{ID}_MEMO
