@@ -86,3 +86,42 @@ jobs:
                 exit 1
               }
             }' coverage.out
+
+  web:
+    # The main branch ruleset requires a check with this exact name.
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Check the embedded assets match web/
+        # The binary embeds internal/webui/assets, which is committed so a plain
+        # go build needs no Node. A change under web/ must come with the rebuilt
+        # bundle. git status lists both changed files and new hashed file names.
+        working-directory: .
+        run: |
+          changes="$(git status --porcelain -- internal/webui/assets)"
+          if [ -n "$changes" ]; then
+            echo "::error::internal/webui/assets is out of date. Run npm ci && npm run build in web/ and commit the result."
+            echo "$changes"
+            exit 1
+          fi

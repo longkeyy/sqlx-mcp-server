@@ -1,6 +1,6 @@
 # Embedded management UI
 
-Build with `cd web && npm ci && npm run build`, then build the Go binary. Assets are committed in internal/webui/assets so ordinary Go builds also work. Node is only a build dependency. Mount webui.Handler() at `/`; mount management `/api/` handlers separately first. UI navigation supports `/instances` and `/tokens` without runtime CDN access.
+Build with `cd web && npm ci && npm run build`, then build the Go binary. Assets are committed in internal/webui/assets so ordinary Go builds also work. CI rebuilds the bundle with Node 24 and fails when the committed assets differ, so commit the rebuilt assets with every change under `web/`. Node is only a build dependency. Mount webui.Handler() at `/`; mount management `/api/` handlers separately first. UI navigation supports `/instances` and `/tokens` without runtime CDN access.
 
 The interface manages instances, connection tests, defaults, metadata browsing, token creation and revocation. DSNs are write-only and an empty edit preserves the stored connection. Tokens appear only after creation and are not persisted by the frontend. SQL execution and row previews are intentionally absent. Metadata naming groups can be expanded and pages followed.
 
@@ -12,7 +12,7 @@ Choose a database type to use its default port, then enter host, credentials and
 
 Existing connections are never fetched with credentials. Editing keeps the entire connection unchanged unless Replace Connection is enabled. Replacement supplies a complete new connection; a blank password is an empty new password, not reuse of the old password.
 
-Helper tests: `node --test web/src/connection.test.mjs`. Dedicated browser contract: `web/tests/connection.spec.mjs` (Playwright, BASE_URL pointing at the embedded UI).
+Unit tests: `cd web && npm test` runs every `src/*.test.mjs` with the Node test runner, in CI as well. Dedicated browser contract: `web/tests/connection.spec.mjs` (Playwright, BASE_URL pointing at the embedded UI); it is not part of CI.
 
 Connection fields now update the plaintext DSN immediately; edits to the DSN reverse-fill fields. Partial invalid text stays visible and disables save/test until corrected. Common parameter tags are mutually exclusive per key; “default” removes that key, retaining unrelated parameters. Parameters use `&` between `key=value` pairs and percent encoding within values, not spaces or commas as separators. Suggested usernames/database names are editable common suggestions, never a promise about server configuration; passwords are never suggested.
 
