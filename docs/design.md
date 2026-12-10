@@ -53,10 +53,10 @@ The middle token in `DB_{ID}_URL` becomes the stable lowercase route id, matched
 
 Names from before the `DB_*` rename are kept as deprecated aliases (`DATABASE_URL`, `DATABASE_{ID}_URL`, `DATABASE_{ID}_NAME`, `DATABASE_{ID}_MEMO`, `DATABASE_MAX_*`, `DATABASE_{ID}_MAX_*`, `INSTANCE_NAME`, `DEFAULT_DATABASE`) so an upgrade does not silently drop configuration. Resolution treats blank values as unset and compares aliases after trimming: a value present only under the deprecated name is used with a warning, equal duplicates warn, and conflicting non-display values fail startup with an error naming both keys but never the values, since values may contain credentials. Display-only settings (server and database names, memos) resolve a conflict in favor of the current key with a warning; `INSTANCE_NAME` keeps winning over `DB_NAME` for compatibility. Warnings are written to stderr so stdio stdout carries only JSON-RPC.
 
-When `LISTEN` is set to a network address such as `:8088` or `127.0.0.1:8088`, the process starts an HTTP server and exposes these paths:
+`sql-mcp serve` starts an HTTP server (so does a `LISTEN` address without a subcommand, which is deprecated). Next to the management UI and API it exposes these MCP paths:
 
-- Streamable HTTP: `/mcp` for the default database and `/db/{id}/mcp` for a named database.
-- SSE: `/sse` and `/message` for the default database, plus `/db/{id}/sse` and `/db/{id}/message` for named databases.
+- Streamable HTTP: `/mcp`, a gateway over every database whose tools take an `instance` argument, and `/db/{id}/mcp` for one database.
+- SSE: `/sse` and `/message` for the gateway, plus `/db/{id}/sse` and `/db/{id}/message` for one database.
 
 Each configured database has its own `database/sql` connection pool. Defaults are tuned for low-frequency MCP use: up to 25 open connections for bursts, but only 1 idle connection retained per database.
 
@@ -88,7 +88,7 @@ Supported database drivers:
 
 If `LISTEN` is empty, the process uses stdio instead of starting a network listener.
 
-HTTP/SSE deployments can set `AUTH_TOKEN` to require either `Authorization: Bearer <token>` or `?token=<token>` on MCP endpoints. Query-token authentication exists as a client compatibility fallback; Bearer headers are preferred.
+Once a token exists, either `AUTH_TOKEN` or one created in the management UI, MCP endpoints require `Authorization: Bearer <token>` or `?token=<token>`. Query-token authentication exists as a client compatibility fallback; Bearer headers are preferred. `docs/command-modes.md` describes the routes and authentication in detail.
 
 Supported MCP transports:
 

@@ -1,17 +1,16 @@
-# Command Modes and Static Connection Lifecycle
+# Command Modes and Server Lifecycle
 
-This document describes the command surface owned by task 01 (`cmd/sql-mcp/**`,
-`internal/config/**`) and what the human integrator still has to assemble. It is
-the source of truth for modes, flags, precedence, exit codes, route binding,
-degraded behaviour and secret handling. The full-product behaviour lives in
-`tasks/common/CONTRACT.md`; the tool surface lives in `docs/design.md`.
+This document covers the `sql-mcp` commands, flags, exit codes, startup and
+shutdown, the routes `serve` exposes, failure behaviour and secret handling.
+The MCP tools are described in `docs/design.md`; the management UI and API in
+`docs/management-ui.md`.
 
 ## Commands
 
 ```text
 sql-mcp [flags]           stdio by default; legacy HTTP when --listen/LISTEN is set
 sql-mcp stdio [flags]     stdio; never opens a listener, ignores --listen and LISTEN
-sql-mcp serve [flags]     Streamable HTTP + legacy SSE; defaults to 127.0.0.1:8088
+sql-mcp serve [flags]     management UI, API and MCP over HTTP; defaults to 127.0.0.1:8088
 sql-mcp help | -h         usage on stdout, exit 0
 ```
 
@@ -23,14 +22,20 @@ resolved the configuration.
 |---|---|---|
 | `--dsn` | `DB_URL` | Default database DSN |
 | `--name` | `DB_NAME` | Display name for the default database |
+| `--instance` | none | Instance served by stdio |
 | `--listen` | `LISTEN` | HTTP bind address for `serve` |
-| `--data-dir` | `DATA_DIR` | Directory reserved for the instance store |
-| `--auth-token` | `AUTH_TOKEN` | Bearer/query token for the MCP routes |
+| `--data-dir` | `DATA_DIR` | Directory for the instance and token stores |
+| `--auth-token` | `AUTH_TOKEN` | Legacy MCP token with execute permission |
 
 Command-line flags win over environment variables. Named databases come from
 `DB_{ID}_URL`, `DB_{ID}_NAME` and `DB_{ID}_MEMO`; `DEFAULT_DB` selects the
-default id. In stdio mode the database must be selected statically: the
-default instance from `--dsn`/`DB_URL` or `DEFAULT_DB`.
+default id. The management UI lists these environment databases as read-only
+"external" instances; instances created in the UI are stored in the data
+directory.
+
+When neither `--data-dir` nor `DATA_DIR` is set, every command uses `./data`
+if `./data/instances.sqlite` exists, so stdio finds the instances that `serve`
+saved. Otherwise `serve` falls back to `./data` and stdio runs without a store.
 
 ### Legacy startup
 
@@ -41,21 +46,23 @@ starts the HTTP server exactly like `serve` and logs:
 Notice: starting HTTP without a subcommand is deprecated; use "sql-mcp serve --listen ADDR" instead
 ```
 
-Only the explicit `serve` command may start with zero configured databases.
-Legacy startup and stdio keep requiring a DSN, so an old deployment that loses
-its configuration fails loudly instead of silently serving nothing.
+`serve`, and any command that has a data directory, may start without a
+database in the environment. Legacy startup and stdio without a data directory
+still require a DSN, so an old deployment that loses its configuration fails
+loudly instead of silently serving nothing.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Normal shutdown, `help`, or SIGINT/SIGTERM |
-| 1 | Runtime failure: listen error, unusable DSN, database unreachable at startup |
-| 2 | Invalid command line or environment (unknown command, bad flag, `DEFAULT_DB` naming no instance, data directory is a file) |
+| 1 | Runtime failure: a store cannot be opened, the listen address is unavailable, the stdio instance is unknown or its database unreachable |
+| 2 | Invalid command line or environment (unknown command, bad flag, missing DSN where one is required, `DEFAULT_DB` naming no database, data directory is a file) |
 
-Configuration errors are printed as `Configuration error: ...`; runtime errors
-as `Startup error: ...`, `Server error: ...` or `Stdio server error: ...`. Both
-go to stderr only.
+Configuration errors are printed as `Configuration error: ...`. Runtime errors
+name the step that failed, for example `Management store: ...`,
+`Token store: ...`, `cannot listen: ...`, `Startup error: ...`,
+`Server error: ...` or `Stdio server error: ...`. All of them go to stderr.
 
 ## Output and logging
 
@@ -63,230 +70,216 @@ go to stderr only.
   on stdout is the usage text for `help`.
 - All diagnostics use a `log.Logger` writing to stderr, prefixed with the
   standard date/time.
-- `serve` logs the bound address, how many instances are healthy, the default
-  id and whether authentication is enabled. It never logs a raw DSN: the
-  baseline connection log applies `config.MaskDSN`.
-- Failure reasons for an instance are redacted with `config.RedactDSN` before
-  they reach the operator log, and are never sent to HTTP clients.
+- `serve` logs the data directory and the bound address. Databases are
+  connected on first use, and the connection log masks the DSN.
+- Errors that may echo a DSN are redacted where they are created, so neither
+  the operator log nor MCP clients see it (see [Secret handling](#secret-handling)).
 
 ## Lifecycle
 
-`run` performs these steps in order:
+`main` loads `.env` from the working directory if one exists, then `run`
+performs these steps in order:
 
 1. Parse flags/environment (`config.ParseArgs`). Pure, no I/O.
-2. Log notices (legacy HTTP, `--listen` ignored in stdio).
-3. If `--data-dir` is set, create it with `0700` and resolve it to an absolute
-   path (`config.PrepareDataDir`). An existing path that is not a directory is
-   a configuration error (exit 2).
+2. Log configuration warnings and notices (legacy HTTP, `--listen` ignored in
+   stdio).
+3. Pick the data directory as described above, create it with `0700` and make
+   it absolute (`config.PrepareDataDir`). An existing path that is not a
+   directory is a configuration error (exit 2).
 4. Dispatch to `runStdio` or `runServe`.
 
 ### stdio
 
-- Opens only the selected static database. One MCP stdio session bound to
-  `stdin`/`stdout`.
-- Opens no listener, regardless of `LISTEN` or `--listen`.
+- Serves one instance over `stdin`/`stdout` and opens no listener, regardless
+  of `LISTEN` or `--listen`.
+- Picks the instance in this order: `--instance`; the default environment
+  database (`--dsn`/`DB_URL` or `DEFAULT_DB`); with a data directory and no
+  environment database, the default saved in the store.
+- An instance resolved through the store (a data directory is set, and either
+  `--instance` is given or the environment defines no database) is connected
+  on the first tool call. Otherwise the environment database is opened at
+  startup, and an unreachable database is a startup failure (exit 1): a stdio
+  client has no other route and must not receive a silent empty server.
 - Returns 0 on EOF of stdin or when the context (SIGINT/SIGTERM) is cancelled;
   database pools are closed on the way out.
-- An unreachable database is a startup failure (exit 1): unlike `serve`, a
-  stdio client has no alternative route and must not receive a silent empty
-  server.
 
 ### serve
 
-1. Bind the listener **first**. An address conflict exits 1 before any
-   database is opened.
-2. Open every configured database concurrently; each failure is isolated and
-   logged. Startup never aborts because one DSN is broken.
-3. Mount transports per instance and start serving.
-4. On context cancellation, stop accepting connections, log
-   `Shutdown requested; draining connections (up to 10s)`, cancel long-lived
-   GET streams (SSE and Streamable HTTP notification streams), and wait up to
-   10 seconds for in-flight requests. Anything still running is force-closed
-   and the process exits 0.
+1. Open the instance store and the token store in the data directory, register
+   the environment databases and build the MCP router. A store that cannot be
+   opened exits 1.
+2. Bind the listener. An address conflict exits 1. No database has been opened
+   yet: each one is connected on the first tool call that targets it, so an
+   unreachable database never prevents startup.
+3. Serve until the context is cancelled. Then stop accepting connections, log
+   `Shutdown requested; draining connections (up to 10s)`, end long-lived GET
+   streams (SSE and Streamable HTTP notification streams), and wait up to 10
+   seconds for in-flight requests. Anything still running is force-closed and
+   the process exits 0.
 
 `/healthz` is a liveness probe, not a readiness probe: it stays 200 while the
-process serves HTTP, including with zero or failed database instances. That is
-what lets an orchestrator keep the container up while an operator repairs a
-DSN.
+process serves HTTP, including with zero or failing database instances. That
+lets an orchestrator keep the container up while an operator repairs a DSN.
 
 ## Routes
 
-| Path | Transport | Bound to |
+| Path | Auth | Purpose |
 |---|---|---|
-| `/healthz` | GET/HEAD, no auth | process liveness |
-| `/mcp` | Streamable HTTP | default instance |
-| `/sse` + `/message` | legacy SSE | default instance |
-| `/db/{id}/mcp` | Streamable HTTP | that statically configured instance |
-| `/db/{id}/sse` + `/db/{id}/message` | legacy SSE | that instance |
+| `/healthz` | none | Liveness, GET/HEAD |
+| `/mcp` | MCP token | Unified gateway, Streamable HTTP |
+| `/sse` + `/message` | MCP token | Unified gateway, legacy SSE |
+| `/db/{id}/mcp` | MCP token | One instance, Streamable HTTP |
+| `/db/{id}/sse` + `/db/{id}/message` | MCP token | One instance, legacy SSE |
+| `/api/...` | none | Management API used by the UI |
+| `/` | none | Embedded management UI |
 
-`/healthz` sits outside authentication so probes need no credentials; every
-MCP route is behind `server.AuthMiddleware` when `--auth-token`/`AUTH_TOKEN`
-is set. The middleware accepts `Authorization: Bearer <token>` or the query
-fallback `?token=<token>`, and answers 401 with `WWW-Authenticate: Bearer`.
+The unified gateway serves every instance. It provides `list_instances`, and
+its `query`, `execute`, `list_objects` and `describe_object` tools require an
+`instance` argument. It has no default instance, so a call never lands on a
+database the client did not name. A `/db/{id}/...` endpoint is bound to one
+instance: its tools take no `instance` argument, reject one if supplied, and
+their descriptions name the database and its dialect.
+
+Instances come from the environment and from the instance store. Every tool
+call looks its instance up again, so instances added, edited or deleted in the
+UI take effect without a restart, including in sessions that are already open.
 
 Streamable HTTP follows mcp-go's session rules: `initialize` issues an
-`Mcp-Session-Id` header that clients must echo on later POSTs.
+`Mcp-Session-Id` header that clients must echo on later POSTs. Over SSE, the
+`endpoint` event names the URL to POST messages to. It carries the query string
+of the SSE request, so a `?token=` credential reaches the message endpoint too.
 
-## Degraded mode
+### Authentication
+
+MCP routes go through `tokens.Middleware`:
+
+- It accepts `Authorization: Bearer <token>`, then the fallback
+  `?token=<token>` for clients that cannot set headers.
+- Missing or invalid credentials get 401 with
+  `WWW-Authenticate: Bearer realm="sql-mcp"`, plus `error="invalid_token"`
+  when a credential was presented. When the token store fails, the middleware
+  answers 503 rather than letting the request through.
+- The middleware only authenticates the HTTP request. Every tool call checks
+  the token again, so revoking a token, or creating one without execute
+  permission, takes effect in sessions that are already open, including SSE
+  sessions.
+- While the store has no tokens and `AUTH_TOKEN` is unset, MCP routes accept
+  anonymous requests. Creating the first token turns authentication on for
+  good; revoking every token does not turn it off.
+- `AUTH_TOKEN` is accepted alongside the tokens created in the UI and may run
+  `execute`.
+
+`/healthz`, `/api/...` and the UI are outside the middleware. MCP tokens do
+not protect the management API, so bind `serve` to loopback (the default) or a
+trusted network.
+
+## Failure behaviour
 
 | Situation | Result |
 |---|---|
-| No default configured | `/mcp`, `/sse`, `/message` → 503 `{"error":"no default database instance is configured"}` |
-| Default configured but failed to open | default routes → 503, **no fallback** to another instance |
-| Named instance failed to open | its `/db/{id}/...` routes → 503 |
-| Unknown id under `/db/` | 404 `{"error":"unknown database instance"}` |
-| Any of the above | `/healthz` → 200; healthy instances unaffected |
+| No database configured | `serve` starts; `list_instances` returns an empty list |
+| Unknown `{id}` under `/db/` | 404 |
+| Gateway call without `instance`, or naming an unknown one | tool error |
+| Instance deleted while a session is open | that session's tool calls fail with a tool error |
+| Invalid DSN or unreachable database | tool error `instance "x" is unavailable: ...` for calls that target it; other instances are unaffected |
+| Token store unavailable | 503 on MCP routes |
+| Any of the above | `/healthz` → 200 |
 
-The 503 body is deliberately generic:
+A failed connection is not cached: the next call that targets the instance
+tries again, and editing its DSN takes effect on that call.
 
-```json
-{"error":"database instance \"broken\" is unavailable; see the server log"}
-```
+The tool error keeps the driver's reason so the agent and the operator can act
+on it, minus the credentials: the raw DSN, its password and credential query
+values are removed. Hosts and ports in a driver message, such as
+`dial tcp 10.0.0.5:5432: connect: connection refused`, are kept. Only clients
+that passed authentication see these errors.
 
-Driver errors routinely contain hosts, usernames, absolute paths and (for
-some drivers) the DSN itself. Only the instance id is exposed; the redacted
-reason is written to the operator log. The default-binding rule is explicit:
-a client that did not select an instance is never silently routed to one that
-happens to be healthy.
+## Data directory
 
-## `--data-dir` pass-through
+`serve` keeps two SQLite stores in the data directory, both created with mode
+`0600`:
 
-Task 01 accepts, validates and creates the data directory but does **not**
-implement instance storage. Startup logs:
+- `instances.sqlite`: instances created in the UI and the saved default.
+- `tokens.sqlite`: token digests (never the tokens themselves) and whether
+  authentication has been turned on.
 
-```text
-Using data directory /srv/sql-mcp/data (persistent instance storage is not part of this release)
-```
-
-The directory is created with `0700` (files created by later modules should be
-`0600`). No MCP route reads it, so stdio never depends on HTTP or on any store
-being present. This is intentional: task 02 owns the SQLite instance store and
-task 04 owns the token store, both keyed by the same data directory.
+Back up the directory as a whole. Deleting `tokens.sqlite` drops every token
+and returns MCP routes to anonymous access unless `AUTH_TOKEN` is set.
 
 ## Secret handling
 
-- `config.MaskDSN` masks the userinfo password and the values of
-  `password`, `passwd`, `pwd`, `secret`, `token`, `access_token` and
-  `api_key` query parameters. Used for routine connection logs.
-- `config.RedactDSN` removes every occurrence of the raw DSN, its
-  `strconv.Quote`d form and its URL-decoded form from an error string, then
-  applies the query-secret masking. Used for errors that may echo the DSN
-  (`url.Parse` failures do exactly that).
+- `dsn.Mask` masks the userinfo password and the values of credential query
+  parameters (`password`, `passwd`, `pass`, `pwd`, `sslpassword`, `secret`,
+  `client_secret`, `token`, `access_token`, `auth_token`, `api_key`,
+  `apikey`). It is used for connection logs.
+- `dsn.RedactError` replaces the raw DSN, its password (decoded and
+  percent-encoded) and those query values with `***` in an error message,
+  while keeping `errors.Is` and `errors.As` working. Connection and DSN
+  parsing errors are wrapped with it where they are created.
 - Duplicate `DB_{ID}_URL` ids are reported by variable name, never by value.
-- Credentials come from flags/environment (or `.env` for local development);
-  nothing is hardcoded. Tests generate their tokens at run time.
+- Tokens are shown once, at creation, and stored as SHA-256 digests.
+- Credentials come from flags, the environment, or `.env` for local
+  development; nothing is hardcoded. Tests generate their tokens at run time.
 
 ## Known limitations
 
-- Driver-level connection timeouts are the driver defaults; a DSN pointing at
-  an unroutable host can hold up startup for the driver's timeout. A bounded
-  startup ping would need a change in the baseline `internal/server`
-  connection code, which this task does not own.
-- `serve` without a default database serves 503 on `/mcp`; until task 03's
-  router is assembled there is no unified multi-instance gateway.
-- Legacy no-subcommand HTTP still requires a DSN; only `serve` tolerates an
-  empty configuration.
-- stdio serves exactly one static instance. Selecting instances from the
-  management store is an integration step, not implemented here.
+- Connection timeouts are the driver defaults: the first call to a database
+  on an unroutable host can wait for the driver's timeout.
+- The management API and UI have no login. Anyone who can reach the port can
+  manage instances and tokens and browse table metadata.
+- A token can reach every instance.
+- `?token=` puts the credential in the URL, where proxies and access logs can
+  record it. Prefer the `Authorization` header.
 
-## Integration and assembly notes
+## Assembly
 
-What the integrator must wire (none of it is imported by this module):
+`runManagedServe` (`cmd/sql-mcp/management.go`) opens the stores and the
+listener and handles shutdown. The routes are assembled by two helpers that
+the tests use as well:
 
-### Instance management (task 02)
+- `newManagedRouter(manager, auth)` builds the `routing.Router` over the
+  instance manager. Its authorizer runs `auth.Authorize` on every tool call
+  with the token that the middleware put in the request context.
+- `newManagedHandler(manager, auth, router)` builds the `ServeMux` and returns
+  it with a function that ends long-lived streams when shutdown starts. It
+  mounts:
+  - `/healthz`;
+  - `/api/tokens` on the token store;
+  - `/api/instances`, `/api/settings` and `/api/connection/test` on the
+    instance manager, except `/api/instances/{id}/objects`, which the router
+    serves through calls that cannot run SQL;
+  - a JSON 404 for any other `/api/` path;
+  - `/mcp`, `/sse`, `/message` and `/db/` behind `tokens.Middleware`;
+  - the UI at `/`. `ServeMux` prefers longer patterns, so the UI never shadows
+    an API or MCP route.
 
-```go
-manager, err := instances.Open(cfg.DataDir)   // requires --data-dir
-defer manager.Close()
-admin := manager.Handler()
-root.Handle("/api/instances", admin)
-root.Handle("/api/instances/", admin)         // {id}, {id}/test
-root.Handle("/api/settings", admin)
-root.Handle("/api/settings/", admin)          // default
-```
+### Container
 
-- `instances.Manager` satisfies `routing.Registry` (`List`, `Resolve`) with no
-  adapter.
-- `--data-dir` is already normalised and created by `run`; pass `cfg.DataDir`
-  straight to `Open`.
-- The static configuration (`cfg.Databases`, `cfg.DefaultDatabase`) must stay
-  visible and read-only; the settings API must reject edits to
-  environment-managed instances.
-- stdio selection: when no `--dsn`/`DB_URL`/`DEFAULT_DB` is given, resolve the
-  persisted default from the store *before* entering `runStdio`. The baseline
-  requirement "explicit DSN wins over persisted default" is preserved by
-  checking `cfg.DSN` first.
-
-### Routing (task 03)
-
-```go
-router, err := routing.New(manager, routing.WithAuthorizer(authorize))
-root.Handle("/", router)   // replaces newServeHandler's mcpMux
-```
-
-- Today `newServeHandler` builds the fixed-instance table from the static map:
-  `/mcp`, `/sse`, `/message` for the default and `/db/{id}/...` per instance.
-  The router takes over those paths and the unified `/mcp` gateway.
-- `buildServeApps` should then be replaced by the router's own pool lifecycle;
-  until then, keep it so static DSNs work without the store.
-- Request context must flow through to tool handlers so token checks and
-  cancellation keep working.
-
-### Tokens (task 04)
-
-```go
-tokensManager, err := tokens.Open(cfg.DataDir, cfg.AuthToken)
-root.Handle("/api/tokens", tokensManager.Handler())
-protected := tokensManager.Middleware(next)         // MCP transports only
-authorize := func(ctx context.Context, tool string) error {
-    return tokensManager.Authorize(tokens.TokenFromContext(ctx), tool)
-}
-```
-
-- Mount `/api/tokens` and `/healthz` outside `Middleware`; mount MCP routes
-  inside it. The admin API must not require an MCP token.
-- `cfg.AuthToken` is the legacy token and must be passed to `Open` so it stays
-  execute-enabled.
-- `Authorize` has to run on every `tools/call`, including messages on existing
-  SSE sessions — not only when the connection is established.
-
-### Embedded UI (task 06)
-
-```go
-root.Handle("/", webui.Handler())
-```
-
-Mount after the API and MCP patterns; `ServeMux` prefers the more specific
-patterns, so `/mcp`, `/sse`, `/message`, `/db/`, `/api/` and `/healthz` keep
-winning. The UI must be reachable without MCP token auth.
-
-### Container/build proposal
-
-The task does not touch `Makefile` or `Dockerfile`. Suggested final wiring:
-
-```dockerfile
-ENTRYPOINT ["/usr/local/bin/sql-mcp"]
-CMD ["serve", "--listen", "0.0.0.0:8088", "--data-dir", "/data"]
-```
-
-with a declared volume on `/data` (owner-only permissions are enforced at
-startup) and `HEALTHCHECK CMD ["wget", "-qO-", "http://127.0.0.1:8088/healthz"]`
-or an equivalent probe. In-container binding must be `0.0.0.0`; the process
-default stays loopback.
+The `Dockerfile` runs `serve --data-dir /app/data` with `LISTEN=:8088`, because
+inside a container the server has to bind every interface; the process default
+stays loopback. `docker-compose.yml` mounts `./data` on `/app/data`, so the
+stores and the default SQLite database survive restarts, and publishes port
+8088 on every host interface. Since the management API has no login, publish
+that port only on a trusted network.
 
 ## Tests
 
-- `internal/config/command_test.go` covers command parsing, precedence,
-  legacy detection, notices, data-dir preparation and usage text.
-- `internal/config/mask_test.go` covers masking/redaction and the duplicate-id
-  error path.
-- `cmd/sql-mcp/serve_test.go` covers `/healthz` without databases, auth,
-  Streamable HTTP and SSE against real SQLite fixtures, per-instance
-  isolation, no fallback, credential non-leakage and graceful shutdown with an
-  open stream.
-- `cmd/sql-mcp/main_test.go` covers exit codes, stdout purity in stdio,
-  `LISTEN` being ignored by stdio, cancellation, serve startup/shutdown with
+- `internal/config/command_test.go`: command parsing, precedence, legacy
+  detection, notices, data-dir preparation and usage text.
+- `internal/config/mask_test.go` and `internal/dsn/mask_test.go`: masking,
+  redaction and the duplicate-id error path.
+- `cmd/sql-mcp/management_test.go`: the assembled handler. It covers
+  `/healthz` without databases, token enforcement on every MCP route,
+  Streamable HTTP against SQLite fixtures, the exact SSE `endpoint` events,
+  the metadata API and the read-only external instances.
+- `cmd/sql-mcp/serve_test.go`: graceful shutdown with open SSE streams.
+- `cmd/sql-mcp/main_test.go`: exit codes, stdout purity in stdio, `LISTEN`
+  being ignored by stdio, cancellation, serve startup and shutdown with
   `--data-dir`, listen conflicts and the legacy notice.
+- `internal/routing/routing_test.go`: gateway and fixed-endpoint routing,
+  per-call authorization, unknown and failed instances, and DSN secrets kept
+  out of tool errors.
+- `internal/tokens/*_test.go`: the token store, bootstrap and the middleware.
 
 Fixtures are created per test in temporary directories; tokens are random per
 run. No fixture values are asserted as production constants.
