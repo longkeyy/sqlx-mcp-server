@@ -57,6 +57,7 @@ Names from before the `DB_*` rename are kept as deprecated aliases (`DATABASE_UR
 
 - Streamable HTTP: `/mcp`, a gateway over every database whose tools take an `instance` argument, and `/db/{id}/mcp` for one database.
 - SSE: `/sse` and `/message` for the gateway, plus `/db/{id}/sse` and `/db/{id}/message` for one database.
+- The same paths under `/t/<token>/`, which carry the MCP token for clients that take only an address, such as `/t/<token>/db/{id}/mcp`.
 
 Each configured database has its own `database/sql` connection pool. Defaults are tuned for low-frequency MCP use: up to 25 open connections for bursts, but only 1 idle connection retained per database.
 
@@ -88,7 +89,7 @@ Supported database drivers:
 
 Without a subcommand the process uses stdio, unless `LISTEN` or `--listen` is set: that starts the deprecated HTTP mode. `sql-mcp stdio` ignores both, and `sql-mcp serve` listens on `127.0.0.1:8088` when neither is set.
 
-Once a token exists, either `AUTH_TOKEN` or one created in the management UI, MCP endpoints require `Authorization: Bearer <token>` or `?token=<token>`. Authentication stays on after every UI token is revoked; only deleting `tokens.sqlite`, with `AUTH_TOKEN` unset, returns to anonymous access. Query-token authentication exists as a client compatibility fallback; Bearer headers are preferred. The management API (`/api/...`) needs the admin token, sent as `Authorization: Bearer <token>`: `ADMIN_TOKEN` or `--admin-token`, or else the token that `serve` generates in `<data-dir>/admin-token`. Neither kind of token opens the other's routes. `docs/command-modes.md` describes the routes and authentication in detail.
+Once a token exists, either `AUTH_TOKEN` or one created in the management UI, MCP endpoints require it in one of three places: in the path, as `/t/<token>/` in front of the route; in an `Authorization: Bearer <token>` header; or in `?token=<token>`. Authentication stays on after every UI token is revoked; only deleting `tokens.sqlite`, with `AUTH_TOKEN` unset, returns to anonymous access. The path form serves clients that take only an address, and the Bearer header, which keeps the token out of addresses, is preferred when the client can set one; `?token=` remains for existing configurations. The management API (`/api/...`) needs the admin token, sent as `Authorization: Bearer <token>`: `ADMIN_TOKEN` or `--admin-token`, or else the token that `serve` generates in `<data-dir>/admin-token`. Neither kind of token opens the other's routes. `docs/command-modes.md` describes the routes and authentication in detail.
 
 Supported MCP transports:
 

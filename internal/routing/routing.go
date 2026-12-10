@@ -47,6 +47,15 @@ func WithAuthorizer(authorize func(context.Context, string) error) Option {
 	return func(r *Router) { r.authorize = authorize }
 }
 
+// WithBasePath sets the function that returns the path prefix a request came
+// in under, such as /t/<token> when the token is in the path. SSE streams
+// announce their message endpoint under that prefix, so clients post their
+// messages the way they connected. Without it, or when it returns "", the
+// endpoints are announced at the root.
+func WithBasePath(basePath func(*http.Request) string) Option {
+	return func(r *Router) { r.basePath = basePath }
+}
+
 // ErrClosed is returned when a router is used after Close.
 var ErrClosed = errors.New("routing: router is closed")
 
@@ -54,6 +63,7 @@ var ErrClosed = errors.New("routing: router is closed")
 type Router struct {
 	registry  Registry
 	authorize Authorizer
+	basePath  func(*http.Request) string
 
 	unified     *mcpserver.MCPServer
 	unifiedHTTP *mcpserver.StreamableHTTPServer
@@ -101,8 +111,23 @@ func New(registry Registry, options ...Option) (*Router, error) {
 	}
 	r.unified = r.buildUnifiedServer()
 	r.unifiedHTTP = mcpserver.NewStreamableHTTPServer(r.unified)
-	r.rootSSE = mcpserver.NewSSEServer(r.unified, mcpserver.WithAppendQueryToMessageEndpoint())
+	r.rootSSE = mcpserver.NewSSEServer(r.unified, r.sseOptions()...)
 	return r, nil
+}
+
+// sseOptions adds the options every SSE server shares: the query a client
+// connected with is carried to its message endpoint, and with WithBasePath
+// the endpoint is announced under the request's prefix.
+func (r *Router) sseOptions(options ...mcpserver.SSEOption) []mcpserver.SSEOption {
+	options = append(options, mcpserver.WithAppendQueryToMessageEndpoint())
+	if basePath := r.basePath; basePath != nil {
+		// The router mounts SSEHandler and MessageHandler itself, which a
+		// dynamic base path allows; only SSEServer.ServeHTTP refuses it.
+		options = append(options, mcpserver.WithDynamicBasePath(func(req *http.Request, _ string) string {
+			return basePath(req)
+		}))
+	}
+	return options
 }
 
 // ServeHTTP dispatches the MCP transports:
@@ -228,12 +253,10 @@ func (r *Router) buildFixedEndpoint(id string) *fixedEndpoint {
 		id:         id,
 		server:     server,
 		streamable: mcpserver.NewStreamableHTTPServer(server),
-		sse: mcpserver.NewSSEServer(
-			server,
+		sse: mcpserver.NewSSEServer(server, r.sseOptions(
 			mcpserver.WithSSEEndpoint("/db/"+url.PathEscape(id)+"/sse"),
 			mcpserver.WithMessageEndpoint("/db/"+url.PathEscape(id)+"/message"),
-			mcpserver.WithAppendQueryToMessageEndpoint(),
-		),
+		)...),
 	}
 }
 

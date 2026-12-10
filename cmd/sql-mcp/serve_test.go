@@ -243,9 +243,10 @@ func TestServeHandlesGracefulShutdown(t *testing.T) {
 	base := "http://" + listener.Addr().String()
 	waitForHealth(t, base)
 
-	// Hold SSE streams open on the unified and a fixed endpoint; shutdown must
-	// end them instead of draining for the whole grace period.
-	for _, path := range []string{"/sse", "/db/app/sse"} {
+	// Hold SSE streams open on the unified and a fixed endpoint, with and
+	// without a token in the path; shutdown must end them instead of draining
+	// for the whole grace period.
+	for _, path := range []string{"/sse", "/db/app/sse", "/t/anything/sse", "/t/anything/db/app/sse"} {
 		streamResp, err := http.Get(base + path)
 		if err != nil {
 			t.Fatal(err)

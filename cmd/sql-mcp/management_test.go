@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -175,6 +176,18 @@ func TestManagedHandlerRequiresTokenOnMCPRoutes(t *testing.T) {
 		}
 	}
 
+	for _, path := range []string{"/mcp", "/sse", "/message", "/db/app/mcp", "/db/app/sse", "/db/app/message"} {
+		// A valid token in the header does not stand in for a wrong one in
+		// the path.
+		resp := doRequest(t, handler, http.MethodPost, "/t/"+randomToken(t)+path, initializeBody(t), mcpHeaders(token))
+		if resp.Code != http.StatusUnauthorized {
+			t.Fatalf("/t/<wrong token>%s status=%d, want 401", path, resp.Code)
+		}
+		if challenge := resp.Header().Get("WWW-Authenticate"); !strings.HasPrefix(challenge, "Bearer ") {
+			t.Fatalf("/t/<wrong token>%s challenge = %q", path, challenge)
+		}
+	}
+
 	client := &mcpClient{handler: handler, path: "/db/app/mcp", token: token}
 	client.initialize(t)
 	assertMarker(t, client, "app-marker")
@@ -256,6 +269,7 @@ func TestManagedHandlerSSEEndpointEvents(t *testing.T) {
 	defer srv.Close()
 
 	query := "token=" + url.QueryEscape(token)
+	prefix := regexp.QuoteMeta("/t/" + url.PathEscape(token))
 	for _, tc := range []struct {
 		name, path, bearer, want string
 	}{
@@ -263,6 +277,8 @@ func TestManagedHandlerSSEEndpointEvents(t *testing.T) {
 		{"unified with query", "/sse?" + query, "", `^/message\?sessionId=[0-9a-f-]+&` + regexp.QuoteMeta(query) + `$`},
 		{"fixed with header", "/db/app/sse", token, `^/db/app/message\?sessionId=[0-9a-f-]+$`},
 		{"fixed with query", "/db/app/sse?" + query, "", `^/db/app/message\?sessionId=[0-9a-f-]+&` + regexp.QuoteMeta(query) + `$`},
+		{"unified in the path", "/t/" + url.PathEscape(token) + "/sse", "", `^` + prefix + `/message\?sessionId=[0-9a-f-]+$`},
+		{"fixed in the path", "/t/" + url.PathEscape(token) + "/db/app/sse", "", `^` + prefix + `/db/app/message\?sessionId=[0-9a-f-]+$`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if event := sseEndpoint(t, srv.URL+tc.path, tc.bearer); !regexp.MustCompile(tc.want).MatchString(event) {
@@ -413,6 +429,10 @@ func TestManagedHandlerKeepsTheAdminTokenOffMCP(t *testing.T) {
 		if resp := doRequest(t, handler, http.MethodPost, query, initializeBody(t), mcpHeaders("")); resp.Code != http.StatusUnauthorized {
 			t.Fatalf("%s with the admin token in the query: status=%d, want 401", path, resp.Code)
 		}
+		inPath := "/t/" + url.PathEscape(handler.adminToken) + path
+		if resp := doRequest(t, handler, http.MethodPost, inPath, initializeBody(t), mcpHeaders("")); resp.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with the admin token in the path: status=%d, want 401", path, resp.Code)
+		}
 	}
 
 	for _, path := range []string{"/", "/healthz"} {
@@ -423,5 +443,228 @@ func TestManagedHandlerKeepsTheAdminTokenOffMCP(t *testing.T) {
 	}
 	if resp := doRequest(t, handler, http.MethodGet, "/", nil, nil); !strings.Contains(resp.Body.String(), "<html") {
 		t.Fatalf("GET / did not serve the UI: %.200q", resp.Body.String())
+	}
+}
+
+// TestManagedHandlerServesMCPWithTheTokenInThePath drives a token created
+// through the management API over /t/<token>/...: Streamable HTTP on the
+// unified and fixed endpoints, SSE through the announced message endpoint,
+// the token's permissions and revocation. The prefix opens MCP routes only.
+func TestManagedHandlerServesMCPWithTheTokenInThePath(t *testing.T) {
+	handler := newTestManagedHandler(t, "", markerDatabase(t, "app"))
+	reader := createAPIToken(t, handler, "reader", false)
+	prefix := "/t/" + reader.Token
+
+	fixed := &mcpClient{handler: handler, path: prefix + "/db/app/mcp"}
+	fixed.initialize(t)
+	if listed := fmt.Sprint(fixed.call(t, "tools/list", map[string]any{})); !strings.Contains(listed, "list_objects") {
+		t.Fatalf("tools/list through the path token: %s", listed)
+	}
+	assertMarker(t, fixed, "app-marker")
+
+	unified := &mcpClient{handler: handler, path: prefix + "/mcp"}
+	unified.initialize(t)
+	queried := unified.call(t, "tools/call", map[string]any{
+		"name":      "query",
+		"arguments": map[string]any{"instance": "app", "sql": "SELECT value FROM marker"},
+	})
+	if text := fmt.Sprint(queried); !strings.Contains(text, "app-marker") || strings.Contains(text, "isError:true") {
+		t.Fatalf("unified query through the path token: %s", text)
+	}
+
+	// The token's permissions still apply on every call.
+	denied := fixed.call(t, "tools/call", map[string]any{
+		"name":      "execute",
+		"arguments": map[string]any{"sql": "DELETE FROM marker"},
+	})
+	if text := fmt.Sprint(denied); !strings.Contains(text, "isError:true") || !strings.Contains(text, "not authorized") {
+		t.Fatalf("a read-only path token ran execute: %s", text)
+	}
+	assertMarker(t, fixed, "app-marker")
+
+	// SSE: the stream announces its message endpoint under the prefix, and
+	// messages posted there reach the session.
+	srv := httptest.NewServer(handler)
+	// Registered before the stream's cleanup, so the stream ends first and
+	// Close does not wait for it.
+	t.Cleanup(srv.Close)
+	stream := openSSE(t, srv.URL+prefix+"/db/app/sse")
+	endpoint := stream.next(t)
+	if !strings.HasPrefix(endpoint, prefix+"/db/app/message?sessionId=") {
+		t.Fatalf("endpoint event = %q, want it under %s", endpoint, prefix)
+	}
+	postSSE(t, srv.URL+endpoint, http.StatusAccepted, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "cmd-test", "version": "1"},
+		},
+	})
+	if reply := stream.next(t); !strings.Contains(reply, `"result"`) {
+		t.Fatalf("initialize over SSE: %s", reply)
+	}
+	postSSE(t, srv.URL+endpoint, http.StatusAccepted, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	postSSE(t, srv.URL+endpoint, http.StatusAccepted, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "query", "arguments": map[string]any{"sql": "SELECT value FROM marker"}},
+	})
+	if reply := stream.next(t); !strings.Contains(reply, "app-marker") {
+		t.Fatalf("query over SSE: %s", reply)
+	}
+	wrongEndpoint := "/t/" + randomToken(t) + strings.TrimPrefix(endpoint, prefix)
+	postSSE(t, srv.URL+wrongEndpoint, http.StatusUnauthorized, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+	// The prefix opens nothing but the MCP routes.
+	for _, path := range []string{"/", "/healthz", "/tokens", "/api/tokens", "/api/instances", "/api/instances/app/objects"} {
+		if resp := doRequest(t, handler, http.MethodGet, prefix+path, nil, handler.adminHeaders()); resp.Code != http.StatusNotFound {
+			t.Fatalf("GET <prefix>%s status=%d, want 404", path, resp.Code)
+		}
+	}
+
+	// Revoking the token closes the path at once, sessions included.
+	if resp := doRequest(t, handler, http.MethodDelete, "/api/tokens/"+reader.ID, nil, handler.adminHeaders()); resp.Code != http.StatusNoContent {
+		t.Fatalf("revoke status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if resp := doRequest(t, handler, http.MethodPost, prefix+"/db/app/mcp", initializeBody(t), mcpHeaders("")); resp.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked path token status=%d, want 401", resp.Code)
+	}
+	headers := mcpHeaders("")
+	headers["Mcp-Session-Id"] = fixed.sessionID
+	if resp := doRequest(t, handler, http.MethodPost, prefix+"/db/app/mcp", initializeBody(t), headers); resp.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked path token in an open session: status=%d, want 401", resp.Code)
+	}
+}
+
+// A path under /t/ that holds //, . or .. is no MCP route. The mux would
+// redirect it to its cleaned form before the token is checked, with an
+// encoded token escaped a second time, so it must not get there: such a path
+// gets 401 for a wrong token and 404 for a valid one, never a redirect.
+func TestManagedHandlerDoesNotRedirectTokenPaths(t *testing.T) {
+	legacy := "le/ga cy+%?#;token"
+	handler := newTestManagedHandler(t, legacy, markerDatabase(t, "app"))
+	segment := url.PathEscape(legacy)
+
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/t//mcp", http.StatusNotFound},
+		{"/t/./mcp", http.StatusNotFound},
+		{"/t/../mcp", http.StatusNotFound},
+		{"/t/../api/tokens", http.StatusNotFound},
+		{"/t/" + segment + "//mcp", http.StatusNotFound},
+		{"/t/" + segment + "/./mcp", http.StatusNotFound},
+		{"/t/" + segment + "/db/app/../app/mcp", http.StatusNotFound},
+		{"/t/" + segment + "/db/app/mcp/..", http.StatusNotFound},
+		{"/t/" + segment + "/../api/tokens", http.StatusNotFound},
+		{"/t/wrong//mcp", http.StatusUnauthorized},
+		{"/t/wrong/./db/app/mcp", http.StatusUnauthorized},
+		{"/t/wrong/../../api/tokens", http.StatusUnauthorized},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			resp := doRequest(t, handler, method, tc.target, initializeBody(t), mcpHeaders(""))
+			if resp.Code != tc.want || resp.Header().Get("Location") != "" {
+				t.Fatalf("%s %s: status=%d Location=%q, want %d and no redirect",
+					method, tc.target, resp.Code, resp.Header().Get("Location"), tc.want)
+			}
+		}
+	}
+
+	resp := doRequest(t, handler, http.MethodPost, "/t/"+segment+"/db/app/mcp", initializeBody(t), mcpHeaders(""))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("clean path with the encoded token: status=%d body=%s", resp.Code, resp.Body)
+	}
+}
+
+// apiToken is a token created through the management API.
+type apiToken struct {
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
+
+func createAPIToken(t *testing.T, handler testHandler, name string, allowExecute bool) apiToken {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"name": name, "allow_execute": allowExecute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := doRequest(t, handler, http.MethodPost, "/api/tokens", bytes.NewReader(body), handler.adminHeaders())
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("create token status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var created apiToken
+	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil || created.ID == "" || created.Token == "" {
+		t.Fatalf("create token: unexpected reply %q (%v)", resp.Body.String(), err)
+	}
+	return created
+}
+
+// sseStream hands out the data lines of an open SSE stream.
+type sseStream struct {
+	data chan string
+}
+
+// openSSE opens an SSE stream that stays open until the test ends.
+func openSSE(t *testing.T, target string) *sseStream {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s status=%d", target, resp.StatusCode)
+	}
+	stream := &sseStream{data: make(chan string, 16)}
+	go func() {
+		defer close(stream.data)
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 4096), 1<<20)
+		for scanner.Scan() {
+			if data, ok := strings.CutPrefix(scanner.Text(), "data:"); ok {
+				stream.data <- strings.TrimSpace(data)
+			}
+		}
+	}()
+	return stream
+}
+
+// next returns the next data line, failing the test after 10 seconds.
+func (s *sseStream) next(t *testing.T) string {
+	t.Helper()
+	select {
+	case data, ok := <-s.data:
+		if !ok {
+			t.Fatal("the SSE stream ended")
+		}
+		return data
+	case <-time.After(10 * time.Second):
+		t.Fatal("no SSE event within 10 seconds")
+	}
+	return ""
+}
+
+// postSSE posts a JSON-RPC message to an SSE message endpoint and checks the
+// status.
+func postSSE(t *testing.T, target string, want int, message map[string]any) {
+	t.Helper()
+	body, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(target, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		t.Fatalf("POST %s status=%d, want %d", target, resp.StatusCode, want)
 	}
 }

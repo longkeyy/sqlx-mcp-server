@@ -133,6 +133,7 @@ lets an orchestrator keep the container up while an operator repairs a DSN.
 | `/sse` + `/message` | MCP token | Unified gateway, legacy SSE |
 | `/db/{id}/mcp` | MCP token | One instance, Streamable HTTP |
 | `/db/{id}/sse` + `/db/{id}/message` | MCP token | One instance, legacy SSE |
+| `/t/{token}/` + any route above | MCP token in the path | The same MCP routes, for clients that take only an address |
 | `/api/...` | admin token | Management API used by the UI |
 | `/` | none | Embedded management UI |
 
@@ -151,13 +152,31 @@ Streamable HTTP follows mcp-go's session rules: `initialize` issues an
 `Mcp-Session-Id` header that clients must echo on later POSTs. Over SSE, the
 `endpoint` event names the URL to POST messages to. It carries the query string
 of the SSE request, so a `?token=` credential reaches the message endpoint too.
+A stream opened under `/t/<token>/` names its message endpoint under the same
+prefix, encoded as the client sent it, so the token in the path reaches the
+message endpoint as well.
 
 ### Authentication
 
-MCP routes go through `tokens.Middleware`:
+The MCP routes take the token in two ways:
 
-- It accepts `Authorization: Bearer <token>`, then the fallback
-  `?token=<token>` for clients that cannot set headers.
+- `/mcp`, `/sse`, `/message` and `/db/...` go through `tokens.Middleware`. It
+  accepts `Authorization: Bearer <token>`, then the fallback `?token=<token>`
+  for clients that cannot set headers.
+- `/t/<token>/...` goes through `tokens.PathMiddleware`. The first segment
+  after `/t/` is the token, percent-decoded, and only that token counts: a
+  header or `?token=` is ignored. A path with an empty, `.` or `..` token
+  (encoded or not), or with nothing after the token, gets 404. Otherwise the
+  token is checked first, so a wrong token gets 401 whatever follows it. With
+  a valid one, the router serves the rest of the path as if the prefix were
+  not there, and anything but an MCP route gets 404: there is no
+  `/t/<token>/api/...` and no UI under the prefix. These paths never reach
+  the `ServeMux`, which would redirect a path holding `//`, `.` or `..` to its
+  cleaned form before the token is checked. Under `/t/` such a path is not a
+  route.
+
+Both treat the token alike:
+
 - Missing or invalid credentials get 401 with
   `WWW-Authenticate: Bearer realm="sql-mcp"`, plus `error="invalid_token"`
   when a credential was presented. When the token store fails, the middleware
@@ -168,12 +187,13 @@ MCP routes go through `tokens.Middleware`:
   run `execute`. Creating the first token also locks out sessions that were
   opened anonymously; their next tool call is refused.
 - While the store has no tokens and `AUTH_TOKEN` is unset, MCP routes accept
-  anonymous requests. Creating the first token turns authentication on for
-  good; revoking every token does not turn it off.
+  anonymous requests, and any token in the path. Creating the first token
+  turns authentication on for good; revoking every token does not turn it
+  off.
 - `AUTH_TOKEN` is accepted alongside the tokens created in the UI and may run
   `execute`.
 
-`/healthz`, `/api/...` and the UI are outside this middleware. MCP tokens do
+`/healthz`, `/api/...` and the UI are outside these middlewares. MCP tokens do
 not open the management API.
 
 ### Admin token
@@ -227,6 +247,7 @@ with it and drops the replies to requests still in flight.
 | Instance deleted while a session is open | that session's tool calls fail with a tool error |
 | Invalid DSN or unreachable database | tool error `instance "x" is unavailable: ...` for calls that target it; other instances are unaffected |
 | Token store unavailable | 503 on MCP routes |
+| `/t/` path without a token, or with nothing after it | 404 |
 | Missing or wrong admin token | 401 on `/api/...` |
 | Any of the above | `/healthz` → 200 |
 
@@ -268,6 +289,9 @@ Deleting `admin-token` makes the next start generate a new admin token.
   parsing errors are wrapped with it where they are created.
 - Duplicate `DB_{ID}_URL` ids are reported by variable name, never by value.
 - Tokens are shown once, at creation, and stored as SHA-256 digests.
+- `serve` does not log the path or query of an MCP request, so a token in
+  `/t/<token>/` or `?token=` stays out of its log. The management API logs the
+  path of a request that fails unexpectedly; its paths hold no token.
 - The admin token is never logged; the log names its source or its file. In
   memory the server keeps only its SHA-256 digest.
 - Credentials come from flags, the environment, or `.env` for local
@@ -285,8 +309,11 @@ Deleting `admin-token` makes the next start generate a new admin token.
 - Neither the admin token nor MCP tokens are encrypted in transit; `serve`
   speaks plain HTTP. Use a TLS reverse proxy or a VPN for remote access.
 - A token can reach every instance.
-- `?token=` puts the credential in the URL, where proxies and access logs can
-  record it. Prefer the `Authorization` header.
+- The path form and `?token=` put the credential in the address. Reverse
+  proxies, APM agents and access logs in front of `serve` can record it, and
+  it lands in client configuration files and shell history. Redact `/t/*` and
+  `token=` in those logs, and prefer the `Authorization` header where the
+  client supports one. If an address leaks, revoke its token.
 
 ## Assembly
 
@@ -296,7 +323,9 @@ The routes are assembled by two helpers that the tests use as well:
 
 - `newManagedRouter(manager, auth)` builds the `routing.Router` over the
   instance manager. Its authorizer runs `auth.Authorize` on every tool call
-  with the token that the middleware put in the request context.
+  with the token that either middleware put in the request context, and
+  `routing.WithBasePath` hands it `tokens.PathPrefix`, so SSE streams opened
+  under `/t/<token>/` announce their message endpoint there.
 - `newManagedHandler(manager, auth, router, guard)` builds the `ServeMux`. It
   also returns the function that shutdown calls to cancel the GET requests in
   flight, which ends the long-lived streams. It mounts:
@@ -309,6 +338,12 @@ The routes are assembled by two helpers that the tests use as well:
       router serves through calls that cannot run SQL;
     - a JSON 404 for any other `/api/` path;
   - `/mcp`, `/sse`, `/message` and `/db/` behind `tokens.Middleware`;
+  - `/t/` behind `tokens.PathMiddleware`, which hands the request to the
+    router alone, not back to the mux, so the prefix opens no API route and
+    no UI file. A request whose escaped path starts with `/t/` goes to the
+    middleware before the mux sees it, so the mux never cleans or redirects
+    it; the mux's own `/t/` pattern only receives the escaped spelling
+    `/%74/...`, which the middleware refuses;
   - the UI at `/`. `ServeMux` prefers longer patterns, so the UI never shadows
     an API or MCP route.
 
@@ -346,14 +381,17 @@ the port only on a trusted network.
   DSN secrets, including a driver error that repeats the DSN.
 - `cmd/sql-mcp/management_test.go`: the assembled handler: `/healthz` without
   databases, token enforcement on every MCP route, Streamable HTTP against
-  SQLite fixtures, the exact SSE `endpoint` events, and the management API
+  SQLite fixtures, the exact SSE `endpoint` events, MCP under `/t/<token>/`
+  (both transports, a reader token refused `execute`, revocation, 404 for
+  `/healthz`, the UI and the API under the prefix, and no redirect for `//`,
+  `.` or `..` there), and the management API
   (instance and token lists, metadata through the router, the JSON 404 for
   unknown paths). It also checks that environment instances are read-only,
   that the metadata API rejects bad parameters, that every `/api/` route and
   method refuses a missing or wrong admin token without changing state, and
   that neither kind of token opens the other's routes.
-- `cmd/sql-mcp/serve_test.go`: shutdown ends open SSE streams instead of
-  force-closing them at the deadline.
+- `cmd/sql-mcp/serve_test.go`: shutdown ends open SSE streams, including ones
+  under `/t/<token>/`, instead of force-closing them at the deadline.
 - `cmd/sql-mcp/main_test.go`: exit codes, stdout purity in stdio, `LISTEN`
   being ignored by stdio, cancellation, a store error in stdio reaching the
   log, serve startup and shutdown with `--data-dir`, `--dsn` databases and
@@ -362,9 +400,12 @@ the port only on a trusted network.
   `ADMIN_TOKEN` taking precedence, and refusing to start with a short token,
   an unusable file or a file holding `AUTH_TOKEN`.
 - `internal/routing/routing_test.go`: gateway and fixed-endpoint routing,
-  per-call authorization, unknown and failed instances, and DSN secrets kept
-  out of tool errors.
-- `internal/tokens/*_test.go`: the token store, bootstrap and the middleware.
+  per-call authorization, SSE message endpoints announced under the base
+  path, unknown and failed instances, and DSN secrets kept out of tool errors.
+- `internal/tokens/*_test.go`: the token store, bootstrap, the header and query
+  middleware, and the path middleware (escaped tokens, malformed paths, wrong
+  tokens with a valid one in the header or query, revocation and a closed
+  store).
 
 Fixtures are created per test in temporary directories; tokens are random per
 run. No fixture values are asserted as production constants.

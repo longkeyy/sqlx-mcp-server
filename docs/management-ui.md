@@ -25,6 +25,9 @@ host.
 must supply `instance`. `/db/ID/mcp` and `/db/ID/sse` bind a single instance and
 reject any supplied instance argument. Legacy SSE messages use `/message` or
 `/db/ID/message`. Changing the UI default never reroutes gateway calls.
+Clients that take only an address carry the MCP token in the path, in front
+of any of these routes: `/t/TOKEN/mcp` or `/t/TOKEN/db/ID/mcp`. The prefix
+opens MCP only, never the UI or `/api/...`.
 
 `sql-mcp stdio --data-dir ./data --instance ID` selects a persisted instance;
 omitting `--instance` uses the saved default when no static DSN is configured.
