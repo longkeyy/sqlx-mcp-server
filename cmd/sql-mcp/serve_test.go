@@ -502,18 +502,14 @@ func TestServeRequiresAuthTokenOnMCPRoutes(t *testing.T) {
 }
 
 func TestServeHandlesGracefulShutdown(t *testing.T) {
-	port := freePort(t)
-	cfg := newTestConfig(t, []string{"serve", "--dsn", sqliteDSN(t, "shutdown-marker"), "--listen", port}, nil)
-	apps, _ := buildServeApps(cfg, log.New(io.Discard, "", 0))
-	t.Cleanup(func() { sqlmcp.CloseAppServers(apps) })
-	handler, endStreams := newServeHandler(cfg, apps)
+	handler, endStreams := newTestManagedHandler(t, "", markerDatabase(t, "app"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 	srv.RegisterOnShutdown(endStreams)
 
-	listener, err := net.Listen("tcp", port)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,15 +519,17 @@ func TestServeHandlesGracefulShutdown(t *testing.T) {
 	base := "http://" + listener.Addr().String()
 	waitForHealth(t, base)
 
-	// Hold an SSE stream open; shutdown must end it instead of draining for
-	// the whole grace period.
-	streamResp, err := http.Get(base + "/sse")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer streamResp.Body.Close()
-	if streamResp.StatusCode != http.StatusOK {
-		t.Fatalf("/sse status=%d", streamResp.StatusCode)
+	// Hold SSE streams open on the unified and a fixed endpoint; shutdown must
+	// end them instead of draining for the whole grace period.
+	for _, path := range []string{"/sse", "/db/app/sse"} {
+		streamResp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer streamResp.Body.Close()
+		if streamResp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status=%d", path, streamResp.StatusCode)
+		}
 	}
 
 	start := time.Now()
