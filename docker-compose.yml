@@ -22,8 +22,10 @@ services:
       # docker compose exec sql-mcp cat /app/data/admin-token
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       # Host header values the MCP routes accept besides loopback names, e.g.
-      # mcp.example.com. Needed when a reverse proxy on the same machine forwards
-      # the public host; see README "Reverse proxy".
+      # mcp.example.com. Left empty, a request that arrives on the container's
+      # own address, as one through a published port normally does, is not
+      # checked. Once set, every request must name a listed host or a loopback
+      # name; see README "Reverse proxy".
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
       # Optional multi-database routes:
       # - DB_APP_URL=sqlite:///app/data/app.db

@@ -76,8 +76,9 @@ func WithBasePath(basePath func(*http.Request) string) Option {
 // WithAllowedHosts sets the Host header values, besides loopback names, that
 // the HTTP transports accept: host names or IP addresses with an optional
 // port. An entry without a port matches that host on any port; an entry with
-// one matches only that exact authority. Case is ignored. Blank entries are
-// dropped.
+// one matches only that port, although a Host without a port, as browsers send
+// for the default ports, also matches an entry for port 80 or 443. Case is
+// ignored. Blank entries are dropped.
 //
 // Without entries the transports keep mcp-go's default protection against DNS
 // rebinding: a request that arrives on a loopback address must carry a

@@ -27,6 +27,7 @@ resolved the configuration.
 | `--data-dir` | `DATA_DIR` | Directory for the instance and token stores |
 | `--auth-token` | `AUTH_TOKEN` | Legacy MCP token with execute permission |
 | `--admin-token` | `ADMIN_TOKEN` | Management API token for `serve`: at least 16 visible ASCII characters, other than `AUTH_TOKEN`; empty means `<data-dir>/admin-token` |
+| `--allowed-hosts` | `ALLOWED_HOSTS` | `Host` header values the MCP routes of `serve` accept besides loopback names; see [Host header](#host-header) |
 
 Command-line flags win over environment variables. Named databases come from
 `DB_{ID}_URL`, `DB_{ID}_NAME` and `DB_{ID}_MEMO`; `DEFAULT_DB` selects the
@@ -58,7 +59,7 @@ loudly instead of silently serving nothing.
 |---|---|
 | 0 | Normal shutdown, `help`, or SIGINT/SIGTERM |
 | 1 | Runtime failure: a store cannot be opened, the listen address is unavailable, the stdio instance is unknown or its database unreachable |
-| 2 | Invalid command line or environment (unknown command, bad flag, missing DSN where one is required, `DEFAULT_DB` naming no database, data directory is a file) |
+| 2 | Invalid command line or environment (unknown command, bad flag, missing DSN where one is required, `DEFAULT_DB` naming no database, data directory is a file, an invalid `ALLOWED_HOSTS` entry) |
 
 Configuration errors are printed as `Configuration error: ...`. Runtime errors
 name the step that failed, for example `Management store: ...`,
@@ -103,11 +104,10 @@ performs these steps in order:
   client has no other route and must not receive a silent empty server.
 - Returns 0 on EOF of stdin or when the context (SIGINT/SIGTERM) is cancelled;
   database pools are closed on the way out. The end of input also cancels the
-  tool calls still running (mcp-go does so and offers no way to turn it off),
-  so their replies are lost. A client that waits for its replies is not
-  affected. A script that pipes in a fixed list of requests must keep stdin
-  open until the replies have arrived, or a slow query can fail with
-  `context canceled`.
+  tool calls still running (mcp-go does so and offers no way to turn it off):
+  each answers with an error, `context canceled`, instead of its result. A
+  client that waits for its replies is not affected. A script that pipes in a
+  fixed list of requests must keep stdin open until the replies have arrived.
 - Answers both generations of the protocol, as the HTTP routes do: the
   `initialize` handshake of 2024-11-05 to 2025-11-25, or 2026-07-28 requests
   that carry their version in `_meta` and need no handshake.
@@ -181,6 +181,10 @@ request, so a `?token=` credential reaches the message endpoint too.
 A stream opened under `/t/<token>/` names its message endpoint under the same
 prefix, encoded as the client sent it, so the token in the path reaches the
 message endpoint as well.
+
+Every MCP route, `/message` included and with or without the `/t/<token>/`
+prefix, refuses a request body over 4 MiB with HTTP 413. That is mcp-go's
+default, and earlier versions had no limit.
 
 ### Authentication
 
@@ -304,6 +308,7 @@ with it and drops the replies to requests still in flight.
 | Invalid DSN or unreachable database | tool error `instance "x" is unavailable: ...` for calls that target it; other instances are unaffected |
 | Token store unavailable | 503 on MCP routes |
 | `Host` not accepted on an MCP route (see [Host header](#host-header)) | 403 `invalid Host header` |
+| Request body over 4 MiB on an MCP route | 413 |
 | `/t/` path without a token, or with nothing after it | 404 |
 | Missing or wrong admin token | 401 on `/api/...` |
 | Any of the above | `/healthz` → 200 |

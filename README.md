@@ -67,9 +67,9 @@ No subcommand defaults to stdio. Explicit `stdio` ignores `LISTEN`; legacy
 `--listen`/`LISTEN` startup remains supported with a migration notice.
 
 A stdio client keeps stdin open while it waits for replies. When stdin ends, the
-server exits and cancels the tool calls still running, so their replies are lost.
-A script that pipes in a fixed list of requests must keep stdin open until the
-replies have arrived, or a slow query can fail with `context canceled`.
+server cancels the tool calls still running and exits; each of them answers with
+an error (`context canceled`) instead of its result. A script that pipes in a
+fixed list of requests must keep stdin open until the replies have arrived.
 
 `make release` builds embedded-UI binaries for the configured target platforms.
 See [management and build details](docs/management-ui.md).
@@ -288,6 +288,10 @@ curl -X POST http://127.0.0.1:8088/mcp \
 The legacy SSE routes work as before: the client opens the stream and posts to
 the URL its `endpoint` event names.
 
+Every MCP route refuses a request body larger than 4 MiB with HTTP 413. Earlier
+versions set no limit, so a statement longer than that, such as an `INSERT` with
+all its data inline, has to be split.
+
 UI-created instances persist in the data directory. CLI/environment instances
 are shown as external and cannot be edited through the UI.
 
@@ -498,8 +502,9 @@ Behind a reverse proxy, two settings have to agree on the public host name:
   - Without `ALLOWED_HOSTS`, a request that reaches `serve` on a loopback
     address must carry a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`);
     any other gets `403 Forbidden: invalid Host header "..."`. A proxy on the
-    same machine that connects to `127.0.0.1` sends such requests. A request
-    that arrives on another address, such as a container's, is not checked.
+    same machine that connects to `127.0.0.1` and forwards the public `Host` is
+    refused this way. A request that arrives on another address, such as a
+    container's, is not checked.
   - With `ALLOWED_HOSTS`, every request needs a loopback `Host` or a listed
     one, whatever address it arrives on. Name every host your clients use,
     an IP address included.
@@ -507,10 +512,11 @@ Behind a reverse proxy, two settings have to agree on the public host name:
 `ALLOWED_HOSTS` is a comma-separated list of host names or IP addresses, each
 with an optional port. An entry without a port matches that host on any port;
 one with a port, such as `mcp.example.com:8443` or `[2001:db8::1]:8088`,
-matches only that port. Case is ignored. An entry with a scheme, a path,
-credentials, a wildcard or a space stops `serve` with a configuration error
-that does not repeat the value. `/healthz`, `/api/...` and the UI do not check
-the `Host`.
+matches only that port, but a `Host` without a port, which is what browsers
+send for the default ports, also matches an entry for port 80 or 443. Case is
+ignored. An entry with a scheme, a path, credentials, a wildcard or a space
+stops `serve` with a configuration error that does not repeat the value.
+`/healthz`, `/api/...` and the UI do not check the `Host`.
 
 ```env
 ALLOWED_HOSTS=mcp.example.com
@@ -534,6 +540,15 @@ server {
     }
 }
 ```
+
+`$host` leaves the port out. If clients reach the proxy on a port other than 80
+or 443, forward `$http_host` instead, which keeps it: the management API's
+Origin check compares the port as well.
+
+**Upgrading:** earlier versions did not check the `Host` of MCP requests. After
+an upgrade, a proxy on the same machine that forwards the public `Host` gets
+`403 invalid Host header` from the MCP routes until `ALLOWED_HOSTS` names that
+host. Request bodies over 4 MiB, which earlier versions accepted, now get 413.
 
 ### Client Examples
 
