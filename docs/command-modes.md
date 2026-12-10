@@ -170,7 +170,10 @@ The MCP routes take the token in two ways:
   token is checked first, so a wrong token gets 401 whatever follows it. With
   a valid one, the router serves the rest of the path as if the prefix were
   not there, and anything but an MCP route gets 404: there is no
-  `/t/<token>/api/...` and no UI under the prefix.
+  `/t/<token>/api/...` and no UI under the prefix. These paths never reach
+  the `ServeMux`, which would redirect a path holding `//`, `.` or `..` to its
+  cleaned form before the token is checked. Under `/t/` such a path is not a
+  route.
 
 Both treat the token alike:
 
@@ -286,8 +289,9 @@ Deleting `admin-token` makes the next start generate a new admin token.
   parsing errors are wrapped with it where they are created.
 - Duplicate `DB_{ID}_URL` ids are reported by variable name, never by value.
 - Tokens are shown once, at creation, and stored as SHA-256 digests.
-- `serve` does not log request paths or queries, so a token in `/t/<token>/`
-  or `?token=` stays out of its log.
+- `serve` does not log the path or query of an MCP request, so a token in
+  `/t/<token>/` or `?token=` stays out of its log. The management API logs the
+  path of a request that fails unexpectedly; its paths hold no token.
 - The admin token is never logged; the log names its source or its file. In
   memory the server keeps only its SHA-256 digest.
 - Credentials come from flags, the environment, or `.env` for local
@@ -336,7 +340,10 @@ The routes are assembled by two helpers that the tests use as well:
   - `/mcp`, `/sse`, `/message` and `/db/` behind `tokens.Middleware`;
   - `/t/` behind `tokens.PathMiddleware`, which hands the request to the
     router alone, not back to the mux, so the prefix opens no API route and
-    no UI file;
+    no UI file. A request whose escaped path starts with `/t/` goes to the
+    middleware before the mux sees it, so the mux never cleans or redirects
+    it; the mux's own `/t/` pattern only receives the escaped spelling
+    `/%74/...`, which the middleware refuses;
   - the UI at `/`. `ServeMux` prefers longer patterns, so the UI never shadows
     an API or MCP route.
 
@@ -375,15 +382,16 @@ the port only on a trusted network.
 - `cmd/sql-mcp/management_test.go`: the assembled handler: `/healthz` without
   databases, token enforcement on every MCP route, Streamable HTTP against
   SQLite fixtures, the exact SSE `endpoint` events, MCP under `/t/<token>/`
-  (both transports, a reader token refused `execute`, revocation, and 404 for
-  `/healthz`, the UI and the API under the prefix), and the management API
+  (both transports, a reader token refused `execute`, revocation, 404 for
+  `/healthz`, the UI and the API under the prefix, and no redirect for `//`,
+  `.` or `..` there), and the management API
   (instance and token lists, metadata through the router, the JSON 404 for
   unknown paths). It also checks that environment instances are read-only,
   that the metadata API rejects bad parameters, that every `/api/` route and
   method refuses a missing or wrong admin token without changing state, and
   that neither kind of token opens the other's routes.
-- `cmd/sql-mcp/serve_test.go`: shutdown ends open SSE streams instead of
-  force-closing them at the deadline.
+- `cmd/sql-mcp/serve_test.go`: shutdown ends open SSE streams, including ones
+  under `/t/<token>/`, instead of force-closing them at the deadline.
 - `cmd/sql-mcp/main_test.go`: exit codes, stdout purity in stdio, `LISTEN`
   being ignored by stdio, cancellation, a store error in stdio reaching the
   log, serve startup and shutdown with `--data-dir`, `--dsn` databases and

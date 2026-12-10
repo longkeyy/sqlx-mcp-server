@@ -383,8 +383,8 @@ An address that carries a token is as secret as the token:
   revoke the token in the UI and create a new one.
 - `serve` speaks plain HTTP. For access from other hosts, put it behind a TLS
   reverse proxy (HTTPS) or a VPN.
-- `serve` does not log request paths, but reverse proxies, APM agents and access
-  logs usually record them in full. Redact `/t/*` paths and `token=` values
+- `serve` does not log the path or query of an MCP request, but reverse proxies,
+  APM agents and access logs usually record them in full. Redact `/t/*` paths and `token=` values
   there.
 - Addresses also end up in client configuration files and shell history; keep
   those private.
