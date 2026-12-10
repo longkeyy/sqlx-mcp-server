@@ -132,10 +132,23 @@ func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router 
 	}
 	// Behind the token in the path comes the router alone, so /t/<token>/
 	// opens no /api route and no UI file.
-	mux.Handle("/t/", auth.PathMiddleware(router))
+	pathTokens := auth.PathMiddleware(router)
+	// The mux also sends the escaped spelling /%74/ here, which
+	// PathMiddleware refuses.
+	mux.Handle("/t/", pathTokens)
 	mux.Handle("/", webui.Handler())
 	streams := newStreamShutdown()
-	return streams.wrap(mux), streams.end
+	return streams.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Paths under /t/ skip the mux: it would redirect a path holding //,
+		// . or .. to its cleaned form before the token is checked, escaping
+		// an encoded token a second time on the way. Such a path is no MCP
+		// route, so PathMiddleware and the router refuse it.
+		if strings.HasPrefix(r.URL.EscapedPath(), "/t/") {
+			pathTokens.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})), streams.end
 }
 
 func serveMetadata(w http.ResponseWriter, r *http.Request, router *routing.Router, parts []string) {

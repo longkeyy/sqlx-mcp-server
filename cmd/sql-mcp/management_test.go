@@ -536,6 +536,47 @@ func TestManagedHandlerServesMCPWithTheTokenInThePath(t *testing.T) {
 	}
 }
 
+// A path under /t/ that holds //, . or .. is no MCP route. The mux would
+// redirect it to its cleaned form before the token is checked, with an
+// encoded token escaped a second time, so it must not get there: such a path
+// gets 401 for a wrong token and 404 for a valid one, never a redirect.
+func TestManagedHandlerDoesNotRedirectTokenPaths(t *testing.T) {
+	legacy := "le/ga cy+%?#;token"
+	handler := newTestManagedHandler(t, legacy, markerDatabase(t, "app"))
+	segment := url.PathEscape(legacy)
+
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/t//mcp", http.StatusNotFound},
+		{"/t/./mcp", http.StatusNotFound},
+		{"/t/../mcp", http.StatusNotFound},
+		{"/t/../api/tokens", http.StatusNotFound},
+		{"/t/" + segment + "//mcp", http.StatusNotFound},
+		{"/t/" + segment + "/./mcp", http.StatusNotFound},
+		{"/t/" + segment + "/db/app/../app/mcp", http.StatusNotFound},
+		{"/t/" + segment + "/db/app/mcp/..", http.StatusNotFound},
+		{"/t/" + segment + "/../api/tokens", http.StatusNotFound},
+		{"/t/wrong//mcp", http.StatusUnauthorized},
+		{"/t/wrong/./db/app/mcp", http.StatusUnauthorized},
+		{"/t/wrong/../../api/tokens", http.StatusUnauthorized},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			resp := doRequest(t, handler, method, tc.target, initializeBody(t), mcpHeaders(""))
+			if resp.Code != tc.want || resp.Header().Get("Location") != "" {
+				t.Fatalf("%s %s: status=%d Location=%q, want %d and no redirect",
+					method, tc.target, resp.Code, resp.Header().Get("Location"), tc.want)
+			}
+		}
+	}
+
+	resp := doRequest(t, handler, http.MethodPost, "/t/"+segment+"/db/app/mcp", initializeBody(t), mcpHeaders(""))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("clean path with the encoded token: status=%d body=%s", resp.Code, resp.Body)
+	}
+}
+
 // apiToken is a token created through the management API.
 type apiToken struct {
 	ID    string `json:"id"`
