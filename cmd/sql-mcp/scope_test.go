@@ -37,9 +37,15 @@ func deleteAPIInstance(t *testing.T, handler testHandler, id string) {
 	}
 }
 
+// rpcCaller sends one JSON-RPC request and returns its decoded response; both
+// the handshake client and the 2026-07-28 client do.
+type rpcCaller interface {
+	call(t *testing.T, method string, params any) map[string]any
+}
+
 // callTool calls a tool and returns the text of its result and whether the
 // call failed.
-func callTool(t *testing.T, client *mcpClient, name string, arguments map[string]any) (string, bool) {
+func callTool(t *testing.T, client rpcCaller, name string, arguments map[string]any) (string, bool) {
 	t.Helper()
 	response := client.call(t, "tools/call", map[string]any{"name": name, "arguments": arguments})
 	result, ok := response["result"].(map[string]any)
@@ -56,7 +62,7 @@ func callTool(t *testing.T, client *mcpClient, name string, arguments map[string
 }
 
 // listedInstances returns the instance IDs list_instances shows the client.
-func listedInstances(t *testing.T, client *mcpClient) []string {
+func listedInstances(t *testing.T, client rpcCaller) []string {
 	t.Helper()
 	text, failed := callTool(t, client, "list_instances", map[string]any{})
 	if failed {

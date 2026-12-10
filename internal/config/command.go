@@ -62,6 +62,7 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 	flags.StringVar(&values.dataDir, "data-dir", "", "Directory for the instance and token stores")
 	flags.StringVar(&values.authToken, "auth-token", "", "Legacy MCP token with execute permission")
 	flags.StringVar(&values.adminToken, "admin-token", "", "Management API token")
+	flags.StringVar(&values.allowedHosts, "allowed-hosts", "", "Host headers the MCP routes accept besides loopback names")
 
 	mode, explicitStdio, err := parseCommand(flags, args)
 	if err != nil {
@@ -125,6 +126,11 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 			if appConfig.AdminToken == appConfig.AuthToken {
 				return nil, fmt.Errorf("admin token (%s or --admin-token) must differ from the MCP token (%s or --auth-token)", envAdminToken, envAuthToken)
 			}
+		}
+		// Only the serve routes check a Host header; stdio opens no listener.
+		appConfig.AllowedHosts, err = parseAllowedHosts(firstNonEmpty(values.allowedHosts, env[envAllowedHosts]))
+		if err != nil {
+			return nil, fmt.Errorf("allowed hosts (%s or --allowed-hosts): %w", envAllowedHosts, err)
 		}
 	}
 
@@ -254,12 +260,13 @@ func cleanPath(value string) string {
 }
 
 type flagValues struct {
-	dsn        string
-	name       string
-	listen     string
-	dataDir    string
-	authToken  string
-	adminToken string
+	dsn          string
+	name         string
+	listen       string
+	dataDir      string
+	authToken    string
+	adminToken   string
+	allowedHosts string
 }
 
 func firstNonEmpty(values ...string) string {
@@ -288,20 +295,21 @@ Usage:
   sql-mcp help              Show this help
 
 Flags:
-  --dsn string          Database DSN (default: DB_URL, or DB_{ID}_URL)
-  --name string         Instance display name (default: DB_NAME)
-  --instance string     Instance ID to serve over stdio (default: the configured or saved default)
-  --listen string       HTTP listen address for serve (default: LISTEN, then %s)
-  --data-dir string     Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
-  --auth-token string   Legacy MCP token with execute permission (default: AUTH_TOKEN)
-  --admin-token string  Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN;
-                        otherwise serve creates <data-dir>/admin-token)
-
+  --dsn string            Database DSN (default: DB_URL, or DB_{ID}_URL)
+  --name string           Instance display name (default: DB_NAME)
+  --instance string       Instance ID to serve over stdio (default: the configured or saved default)
+  --listen string         HTTP listen address for serve (default: LISTEN, then %s)
+  --data-dir string       Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
+  --auth-token string     Legacy MCP token with execute permission (default: AUTH_TOKEN)
+  --admin-token string    Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN;
+                          otherwise serve creates <data-dir>/admin-token)
+  --allowed-hosts string  Host headers the MCP routes accept besides loopback names, comma-separated
+                          host or host:port entries (default: ALLOWED_HOSTS; see "Reverse proxy" in the README)
 Environment:
   DB_URL, DB_NAME, DB_MEMO, DEFAULT_DB
   DB_{ID}_URL, DB_{ID}_NAME, DB_{ID}_MEMO
   DB_MAX_OPEN_CONNS, DB_MAX_IDLE_CONNS
-  LISTEN, DATA_DIR, AUTH_TOKEN, ADMIN_TOKEN
+  LISTEN, DATA_DIR, AUTH_TOKEN, ADMIN_TOKEN, ALLOWED_HOSTS
 
 Exit status:
   0  normal shutdown (also help output)

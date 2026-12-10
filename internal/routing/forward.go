@@ -4,14 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"sync/atomic"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-// unifiedCallID is the JSON-RPC ID used for the internal hop from the router to
-// the instance's baseline MCP server. The baseline tools never inspect it, and
-// every call builds its own request, so a constant keeps the payload minimal.
-const unifiedCallID = 1
+// hopSequence numbers the JSON-RPC requests the router sends to an instance's
+// baseline MCP server.
+var hopSequence atomic.Uint64
+
+// nextHopID returns the JSON-RPC ID for one hop from the router to the
+// instance's baseline MCP server. The baseline tools never inspect it, but the
+// server refuses a request whose ID is still in flight for the same session,
+// so no two hops may share one: calls from one session run at once, and so do
+// the calls of the metadata API, which has no session at all. The IDs are
+// strings, which no client's own numeric ID can equal.
+func nextHopID() string {
+	return "sqlx-hop-" + strconv.FormatUint(hopSequence.Add(1), 10)
+}
 
 // callInstance forwards one tools/call to the baseline MCP server that owns the
 // target instance. The call travels as a real JSON-RPC message through
@@ -54,18 +65,7 @@ func (r *Router) forwardInstance(ctx context.Context, id, name string, arguments
 	}
 	defer r.release(entry)
 
-	if arguments == nil {
-		arguments = map[string]any{}
-	}
-	request, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      unifiedCallID,
-		"method":  mcp.MethodToolsCall,
-		"params": map[string]any{
-			"name":      name,
-			"arguments": arguments,
-		},
-	})
+	request, err := hopRequest(name, arguments)
 	if err != nil {
 		return toolError("failed to encode the %q call: %v", name, err), nil
 	}
@@ -85,6 +85,22 @@ func (r *Router) forwardInstance(ctx context.Context, id, name string, arguments
 	default:
 		return toolError("instance %q returned an unexpected %T response for %q", id, response, name), nil
 	}
+}
+
+// hopRequest builds the tools/call message for one hop to a baseline server.
+func hopRequest(name string, arguments map[string]any) ([]byte, error) {
+	if arguments == nil {
+		arguments = map[string]any{}
+	}
+	return json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      nextHopID(),
+		"method":  mcp.MethodToolsCall,
+		"params": map[string]any{
+			"name":      name,
+			"arguments": arguments,
+		},
+	})
 }
 
 // toolResultFrom normalizes the Result field of a JSON-RPC response. mcp-go

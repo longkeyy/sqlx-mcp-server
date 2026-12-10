@@ -41,7 +41,10 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 		return exitRuntime
 	}
 	logAdminToken(logger, guard)
-	router, err := newManagedRouter(manager, auth)
+	if len(cfg.AllowedHosts) > 0 {
+		logger.Printf("Allowed hosts: %s (and loopback names)", strings.Join(cfg.AllowedHosts, ", "))
+	}
+	router, err := newManagedRouter(manager, auth, routing.WithAllowedHosts(cfg.AllowedHosts))
 	if err != nil {
 		logger.Printf("MCP router: %v", err)
 		return exitRuntime
@@ -109,9 +112,10 @@ func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
 // the credential that the HTTP middleware put in the request context; the
 // token's scope also decides which instances list_instances shows and which
 // fixed endpoints open. SSE streams opened under /t/<token> announce their
-// message endpoint under the same prefix.
-func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routing.Router, error) {
-	return routing.New(manager,
+// message endpoint under the same prefix. The extra options come after these
+// and apply to every route the router serves.
+func newManagedRouter(manager *instances.Manager, auth *tokens.Manager, extra ...routing.Option) (*routing.Router, error) {
+	options := []routing.Option{
 		routing.WithAuthorizer(func(ctx context.Context, instance, tool string) error {
 			return auth.Authorize(tokens.TokenFromContext(ctx), instance, tool)
 		}),
@@ -125,7 +129,8 @@ func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routin
 		routing.WithBasePath(func(r *http.Request) string {
 			return tokens.PathPrefix(r.Context())
 		}),
-	)
+	}
+	return routing.New(manager, append(options, extra...)...)
 }
 
 // newManagedHandler assembles every route `serve` exposes. It also returns the

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
@@ -72,6 +73,30 @@ func WithBasePath(basePath func(*http.Request) string) Option {
 	return func(r *Router) { r.basePath = basePath }
 }
 
+// WithAllowedHosts sets the Host header values, besides loopback names, that
+// the HTTP transports accept: host names or IP addresses with an optional
+// port. An entry without a port matches that host on any port; an entry with
+// one matches only that port, although a Host without a port, as browsers send
+// for the default ports, also matches an entry for port 80 or 443. Case is
+// ignored. Blank entries are dropped.
+//
+// Without entries the transports keep mcp-go's default protection against DNS
+// rebinding: a request that arrives on a loopback address must carry a
+// loopback Host, and a connection on any other address is not checked. With
+// entries the list is enforced on every connection, so it has to name every
+// host that clients use to reach the server. Loopback names are always
+// accepted.
+func WithAllowedHosts(hosts []string) Option {
+	return func(r *Router) {
+		r.allowedHosts = nil
+		for _, host := range hosts {
+			if host = strings.TrimSpace(host); host != "" {
+				r.allowedHosts = append(r.allowedHosts, host)
+			}
+		}
+	}
+}
+
 // ErrClosed is returned when a router is used after Close.
 var ErrClosed = errors.New("routing: router is closed")
 
@@ -81,6 +106,8 @@ type Router struct {
 	authorize Authorizer
 	scope     Scope
 	basePath  func(*http.Request) string
+	// allowedHosts is kept as WithAllowedHosts built it and never modified.
+	allowedHosts []string
 
 	unified     *mcpserver.MCPServer
 	unifiedHTTP *mcpserver.StreamableHTTPServer
@@ -127,16 +154,29 @@ func New(registry Registry, options ...Option) (*Router, error) {
 		option(r)
 	}
 	r.unified = r.buildUnifiedServer()
-	r.unifiedHTTP = mcpserver.NewStreamableHTTPServer(r.unified)
+	r.unifiedHTTP = mcpserver.NewStreamableHTTPServer(r.unified, r.streamableOptions()...)
 	r.rootSSE = mcpserver.NewSSEServer(r.unified, r.sseOptions()...)
 	return r, nil
 }
 
+// streamableOptions returns the options every Streamable HTTP server shares.
+func (r *Router) streamableOptions() []mcpserver.StreamableHTTPOption {
+	var options []mcpserver.StreamableHTTPOption
+	if len(r.allowedHosts) > 0 {
+		options = append(options, mcpserver.WithAllowedHosts(slices.Clone(r.allowedHosts)...))
+	}
+	return options
+}
+
 // sseOptions adds the options every SSE server shares: the query a client
-// connected with is carried to its message endpoint, and with WithBasePath
-// the endpoint is announced under the request's prefix.
+// connected with is carried to its message endpoint, with WithBasePath the
+// endpoint is announced under the request's prefix, and with WithAllowedHosts
+// both the stream and the message endpoint check the Host header.
 func (r *Router) sseOptions(options ...mcpserver.SSEOption) []mcpserver.SSEOption {
 	options = append(options, mcpserver.WithAppendQueryToMessageEndpoint())
+	if len(r.allowedHosts) > 0 {
+		options = append(options, mcpserver.WithSSEAllowedHosts(slices.Clone(r.allowedHosts)...))
+	}
 	if basePath := r.basePath; basePath != nil {
 		// The router mounts SSEHandler and MessageHandler itself, which a
 		// dynamic base path allows; only SSEServer.ServeHTTP refuses it.
@@ -308,7 +348,7 @@ func (r *Router) buildFixedEndpoint(id string) *fixedEndpoint {
 	return &fixedEndpoint{
 		id:         id,
 		server:     server,
-		streamable: mcpserver.NewStreamableHTTPServer(server),
+		streamable: mcpserver.NewStreamableHTTPServer(server, r.streamableOptions()...),
 		sse: mcpserver.NewSSEServer(server, r.sseOptions(
 			mcpserver.WithSSEEndpoint("/db/"+url.PathEscape(id)+"/sse"),
 			mcpserver.WithMessageEndpoint("/db/"+url.PathEscape(id)+"/message"),

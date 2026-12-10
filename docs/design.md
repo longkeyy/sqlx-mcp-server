@@ -56,7 +56,7 @@ Names from before the `DB_*` rename are kept as deprecated aliases (`DATABASE_UR
 `sql-mcp serve` starts an HTTP server (so does a `LISTEN` address without a subcommand, which is deprecated). Next to the management UI and API it exposes these MCP paths:
 
 - Streamable HTTP: `/mcp`, a gateway over every database whose tools take an `instance` argument, and `/db/{id}/mcp` for one database.
-- SSE: `/sse` and `/message` for the gateway, plus `/db/{id}/sse` and `/db/{id}/message` for one database.
+- Legacy SSE, for clients that have not moved to Streamable HTTP: `/sse` and `/message` for the gateway, plus `/db/{id}/sse` and `/db/{id}/message` for one database.
 - The same paths under `/t/<token>/`, which carry the MCP token for clients that take only an address, such as `/t/<token>/db/{id}/mcp`.
 
 Each configured database has its own `database/sql` connection pool. Defaults are tuned for low-frequency MCP use: up to 25 open connections for bursts, but only 1 idle connection retained per database.
@@ -94,9 +94,11 @@ Once a token exists, either `AUTH_TOKEN` or one created in the management UI, MC
 Supported MCP transports:
 
 - stdio
-- SSE
-- streamable HTTP
+- Streamable HTTP
+- legacy SSE, kept for older clients: the MCP specification deprecated HTTP+SSE in 2025-03-26
 - Streamable HTTP and SSE together on the one listener of `sql-mcp serve`
+
+stdio and Streamable HTTP answer two generations of the protocol at the same address: 2026-07-28, whose requests carry their version in `_meta` and need no handshake, and 2024-11-05 to 2025-11-25, which start with `initialize`. mcp-go provides both, and neither the router nor the tools depend on the generation. The MCP routes check the `Host` header as protection against DNS rebinding, and `ALLOWED_HOSTS` names the hosts to accept besides loopback for deployments behind a reverse proxy.
 
 ## Result Format
 

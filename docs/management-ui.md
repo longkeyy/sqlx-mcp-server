@@ -19,7 +19,9 @@ does not open the MCP routes. Browser writes also require a matching Origin.
 
 Both credentials travel in plain HTTP. For access from other hosts, put the
 server behind a TLS reverse proxy or a VPN; the proxy must preserve the public
-host.
+host, and `ALLOWED_HOSTS` must name it, or a proxy on the same machine gets
+`403 invalid Host header` from the MCP routes (see "Reverse proxy" in the
+README).
 
 `/mcp` and `/sse` discover the instances their token reaches with
 `list_instances`; database tool calls
