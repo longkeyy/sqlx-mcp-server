@@ -5,11 +5,20 @@ into each platform binary. `docker build -t sqlx-mcp .` builds frontend assets i
 a separate Node stage; runtime needs neither Node nor external static files.
 
 Run `dist/sql-mcp serve --listen 127.0.0.1:8088 --data-dir ./data` and open the
-address in a browser. Instances, connection tests, default selection, metadata
-browsing and tokens are available without an account. There is no SQL editor or
-row-data viewer. Keep the admin listener on a trusted network; MCP tokens do not
-protect administration. Browser writes require a matching Origin. Reverse proxies
-must preserve the public host and terminate access within the same trusted boundary.
+address in a browser. The UI manages instances, connection tests, default
+selection, metadata browsing and tokens. There is no SQL editor or row-data viewer.
+
+Every `/api/...` call needs the admin token as `Authorization: Bearer <token>`.
+Set it with `ADMIN_TOKEN` or `--admin-token` (at least 16 characters); otherwise
+`serve` generates one on first start in `<data-dir>/admin-token` (mode `0600`)
+and logs the file's path, never the token. The UI asks for the token when the API
+answers 401, keeps it in the browser's local storage, and forgets it on
+**Sign out**. MCP tokens do not open the management API, and the admin token does
+not open the MCP routes. Browser writes also require a matching Origin.
+
+Both credentials travel in plain HTTP. For access from other hosts, put the
+server behind a TLS reverse proxy or a VPN; the proxy must preserve the public
+host.
 
 `/mcp` and `/sse` discover instances with `list_instances`; database tool calls
 must supply `instance`. `/db/ID/mcp` and `/db/ID/sse` bind a single instance and

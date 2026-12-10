@@ -9,7 +9,7 @@ The SQLite driver is `modernc.org/sqlite`, so SQLite builds can run with `CGO_EN
 ## Features
 
 - Query SQL databases through MCP tools.
-- Embedded React + Ant Design administration UI: instance CRUD, connection tests, default selection, metadata browsing, and token management. No login or SQL editor.
+- Embedded React + Ant Design administration UI: instance CRUD, connection tests, default selection, metadata browsing, and token management, behind an admin token. No SQL editor.
 - Persistent instance/token stores, per-call token revocation checks, and optional execute permission.
 - Paginated object discovery with rule-based grouping of suspected shard tables.
 - Supports MySQL, MariaDB, Percona, TiDB, OceanBase, Apache Doris, StarRocks, PostgreSQL, CockroachDB, Greenplum, openGauss, MogDB, SQLite, SQL Server, and ClickHouse DSNs.
@@ -30,10 +30,15 @@ make build
 ./dist/sql-mcp serve --listen 127.0.0.1:8088 --data-dir ./data
 ```
 
-Open **http://127.0.0.1:8088/** to add database instances. New connections default
+Open **http://127.0.0.1:8088/** to add database instances. The UI first asks for
+the admin token: on first start `serve` generates one and saves it to
+`./data/admin-token` (see [Authentication](#authentication)). New connections default
 to SQLite in-memory mode, ready to test without additional fields. Select a database type
 to fill host, default port, credentials, and database name, or paste a complete
-DSN to populate the form. The plaintext DSN updates automatically as fields change.\nTest a connection before saving, and select common advanced parameters such as\nPostgreSQL `sslmode` from single-choice options. Custom parameters use\n`key=value&key2=value2`; encode reserved characters within values. SQLite uses a server file path or an in-memory database
+DSN to populate the form. The plaintext DSN updates automatically as fields change.
+Test a connection before saving, and select common advanced parameters such as
+PostgreSQL `sslmode` from single-choice options. Custom parameters use
+`key=value&key2=value2`; encode reserved characters within values. SQLite uses a server file path or an in-memory database
 instead of network fields. Leave the display name empty to generate one; this
 does not generate or create a database name. Editing preserves the existing
 connection unless you explicitly choose to replace it. No database needs to be
@@ -106,6 +111,12 @@ http://localhost:8088/mcp
 
 The compose file defaults `DB_URL` to `sqlite:///app/data/sql-mcp.db` and mounts `./data` to `/app/data`, so the database survives container restarts.
 
+The UI asks for the admin token. Unless `ADMIN_TOKEN` is set, the container generates one on first start in the mounted directory; read it with:
+
+```bash
+docker compose exec sql-mcp cat /app/data/admin-token
+```
+
 To use another database, export `DB_URL` before starting Compose or put it in `.env`:
 
 ```bash
@@ -144,6 +155,7 @@ cp .env.example .env
 | none | `DB_MEMO` | empty | Short purpose note included in MCP tool descriptions. |
 | `--listen` | `LISTEN` | `127.0.0.1:8088` in `serve` | Network address; explicit `stdio` never opens a listener. |
 | `--auth-token` | `AUTH_TOKEN` | empty | Legacy execute-enabled MCP token; persisted token policy still applies when empty. |
+| `--admin-token` | `ADMIN_TOKEN` | generated in `serve` | Management API token, at least 16 characters. When empty, `serve` uses `<data-dir>/admin-token`, generating it on first start. |
 | `--data-dir` | `DATA_DIR` | `data` in `serve` | Persistent management stores. |
 | `--instance` | none | saved/static default | Explicit stdio instance ID. |
 
@@ -284,6 +296,36 @@ The default idle connection count is intentionally low because MCP SQL access is
 
 ## Authentication
 
+`serve` uses two kinds of credentials, and neither opens the other's routes:
+
+- The **admin token** protects the management API (`/api/...`), which the UI uses.
+- **MCP tokens** protect the MCP routes (`/mcp`, `/sse`, `/message`, `/db/...`).
+
+`/healthz` and the UI's static files need no credentials. Direct stdio needs none
+either.
+
+### Admin token
+
+Set the admin token with `ADMIN_TOKEN` or `--admin-token`; it must be at least 16
+characters. Without one, `serve` generates a random token on first start, saves it
+to `<data-dir>/admin-token` (`./data/admin-token` by default) with mode `0600`,
+and reuses it on later starts. The log names the file, never the token. To rotate
+the token, delete the file and restart. `serve` refuses to start when the file is
+empty, too short, or cannot be read or created.
+
+The UI asks for the token when the API answers 401 and keeps it in the browser's
+local storage until you click **Sign out**. Other clients send it in a header; the
+API does not accept `?token=`:
+
+```bash
+curl -H "Authorization: Bearer $(cat data/admin-token)" http://127.0.0.1:8088/api/instances
+```
+
+**Upgrading:** earlier versions had no admin token. After an upgrade, the UI asks
+for it on the first visit, and scripts that call `/api/...` must send the header.
+
+### MCP tokens
+
 Create tokens in the UI at `/tokens`. Tokens are displayed only at creation and
 stored as digests. `allow_execute=false` blocks the `execute` tool; database
 account permissions remain the SQL privilege boundary. Credentials and permissions
@@ -291,8 +333,6 @@ are checked on every tool call, including existing SSE sessions after revocation
 
 A fresh store with no tokens or `AUTH_TOKEN` allows anonymous MCP access. Once
 tokens have been created, revoking the last token does not reopen anonymous access.
-MCP tokens do **not** protect the admin UI/API; bind to loopback or a trusted network.
-Direct stdio does not require an HTTP token.
 
 Alternatively, set the legacy execute-enabled `AUTH_TOKEN`:
 
@@ -454,7 +494,7 @@ Arguments:
 
 The `query` tool includes a read-oriented SQL guardrail, but it is not a complete security boundary. Use database users with the least privileges required for your deployment.
 
-Remote administration requires trusted-network isolation, a VPN, or reverse-proxy access control. `AUTH_TOKEN` and UI-created tokens protect MCP endpoints only, not the management UI/API.
+The admin token protects the management API; `AUTH_TOKEN` and UI-created tokens protect MCP endpoints only. All of them travel over plain HTTP, so reach the server from another host only through TLS (a reverse proxy or a VPN) or on a trusted network.
 
 ## Design
 
@@ -583,6 +623,7 @@ The project uses a conventional Go binary plus internal package layout:
 - `internal/instances`: persistent management store and instance administration.
 - `internal/routing`: dynamic multi-instance and fixed-instance MCP gateways.
 - `internal/tokens`: token digests, HTTP authentication, and per-call authorization.
+- `internal/adminauth`: the admin token that protects the management API.
 - `internal/webui`: embedded static assets and SPA handler.
 - `web`: React + Ant Design source and frontend build.
 
