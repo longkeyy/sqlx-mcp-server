@@ -1,4 +1,20 @@
 import { test, expect } from "@playwright/test";
+import { TOKEN_KEY } from "../src/adminApi.mjs";
+
+const initialize = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "ui-test", version: "0" },
+  },
+};
+const mcpHeaders = {
+  Accept: "application/json, text/event-stream",
+  "Content-Type": "application/json",
+};
 
 // Creating a token shows the addresses that carry it, for every instance the
 // API lists, as text and on the clipboard. Only /api is mocked; the page comes
@@ -76,4 +92,53 @@ test("a new token comes with ready-to-paste MCP addresses", async ({
   await expect
     .poll(async () => JSON.parse(await clipboard()).mcpServers["sql-reporting"])
     .toEqual({ type: "sse", url: `${base}/db/reporting/sse` });
+});
+
+// Against the real server: the address shown for a new token answers MCP
+// until the token is revoked. The gateway address needs no instance.
+test("real backend serves a shown address until the token is revoked", async ({
+  page,
+  request,
+}) => {
+  const base = process.env.BASE_URL;
+  // The server's admin token: ADMIN_TOKEN, or the content of
+  // <data-dir>/admin-token.
+  const token = process.env.ADMIN_TOKEN;
+  if (!token)
+    throw new Error(
+      "Set ADMIN_TOKEN to the server's admin token (ADMIN_TOKEN, or <data-dir>/admin-token).",
+    );
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    [TOKEN_KEY, token],
+  );
+  const t = (id) => page.getByTestId(id);
+  const name = "addresses_" + Date.now();
+
+  await page.goto(base);
+  await t("nav-tokens").click();
+  await t("token-add").click();
+  await t("token-name").fill(name);
+  await t("token-save").click();
+  const secret = (await t("token-secret").innerText()).trim();
+  const gateway = await t("token-address-gateway")
+    .getByTestId("token-address-url")
+    .innerText();
+  expect(gateway).toBe(`${new URL(base).origin}/t/${secret}/mcp`);
+
+  const answer = await request.post(gateway, {
+    headers: mcpHeaders,
+    data: initialize,
+  });
+  expect(answer.status()).toBe(200);
+  expect(await answer.text()).toContain("serverInfo");
+
+  await t("token-row-" + name).getByTestId("token-revoke").click();
+  await t("confirm-delete").click();
+  await expect(t("token-row-" + name)).toHaveCount(0);
+  const refused = await request.post(gateway, {
+    headers: mcpHeaders,
+    data: initialize,
+  });
+  expect(refused.status()).toBe(401);
 });
