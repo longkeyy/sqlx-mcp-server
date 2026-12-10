@@ -242,6 +242,9 @@ Routes:
 /db/app/message         -> app database, SSE message endpoint
 ```
 
+Every MCP route is also served under `/t/<token>/`, for clients that take only
+an address: `/t/<token>/db/app/mcp`. See [MCP tokens](#mcp-tokens).
+
 Use `serve` to expose UI, Streamable HTTP and SSE on the same port. The gateway
 provides `list_instances`; `query`, `execute`, `list_objects`, and
 `describe_object` require an `instance` argument. Fixed `/db/{id}/...` endpoints
@@ -299,7 +302,8 @@ The default idle connection count is intentionally low because MCP SQL access is
 `serve` uses two kinds of credentials, and neither opens the other's routes:
 
 - The **admin token** protects the management API (`/api/...`), which the UI uses.
-- **MCP tokens** protect the MCP routes (`/mcp`, `/sse`, `/message`, `/db/...`).
+- **MCP tokens** protect the MCP routes (`/mcp`, `/sse`, `/message`, `/db/...`,
+  and the same routes under `/t/<token>/`).
 
 `/healthz` and the UI's static files need no credentials. Direct stdio needs none
 either.
@@ -350,20 +354,40 @@ AUTH_TOKEN=change-me
 LISTEN=127.0.0.1:8088
 ```
 
-Preferred clients should send:
+A client presents the token in one of three ways:
 
-```http
-Authorization: Bearer change-me
-```
+- **In the path**, for clients that take only an address. Put `/t/<token>` in
+  front of any MCP route, `/message` included:
 
-For clients that cannot send custom headers, a query parameter fallback is also accepted:
+  ```text
+  http://127.0.0.1:8088/t/change-me/mcp
+  http://127.0.0.1:8088/t/change-me/sse
+  http://127.0.0.1:8088/t/change-me/db/app/mcp
+  http://127.0.0.1:8088/t/change-me/db/app/sse
+  ```
 
-```text
-http://127.0.0.1:8088/mcp?token=change-me
-http://127.0.0.1:8088/sse?token=change-me
-```
+  Only the token in the path counts; a header or `?token=` does not make up for
+  a wrong one. There is nothing but MCP under `/t/<token>/`: the address opens
+  neither the UI nor `/api/...`. An SSE stream opened this way names its
+  message endpoint under the same prefix. Tokens created in the UI hold only
+  letters, digits and `_`. Percent-encode a legacy `AUTH_TOKEN` that contains
+  `/`, `?`, `#`, `%`, spaces or other reserved characters.
+- **In a header**: `Authorization: Bearer change-me`. The token stays out of the
+  address, so use this form when the client lets you set headers.
+- **In the query**: `http://127.0.0.1:8088/mcp?token=change-me`. It remains for
+  existing configurations; prefer the path form for new ones.
 
-`?token=` is less private because URLs can appear in logs and shell history. Prefer Bearer headers when the client supports them.
+An address that carries a token is as secret as the token:
+
+- Whoever has the address can call the tools the token allows. If it leaks,
+  revoke the token in the UI and create a new one.
+- `serve` speaks plain HTTP. For access from other hosts, put it behind a TLS
+  reverse proxy (HTTPS) or a VPN.
+- `serve` does not log request paths, but reverse proxies, APM agents and access
+  logs usually record them in full. Redact `/t/*` paths and `token=` values
+  there.
+- Addresses also end up in client configuration files and shell history; keep
+  those private.
 
 ### Client Examples
 
@@ -399,12 +423,22 @@ opencode:
 }
 ```
 
-Fallback URL form:
+A client that takes only an address, in the common `mcpServers` format (key
+names vary between clients):
 
-```text
-http://127.0.0.1:8088/mcp?token=change-me
-http://127.0.0.1:8088/sse?token=change-me
+```json
+{
+  "mcpServers": {
+    "sql-app": {
+      "type": "http",
+      "url": "http://127.0.0.1:8088/t/change-me/db/app/mcp"
+    }
+  }
+}
 ```
+
+Clients that support only the legacy SSE transport use
+`http://127.0.0.1:8088/t/change-me/db/app/sse` instead.
 
 ## MCP Tools
 

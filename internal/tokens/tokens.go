@@ -4,8 +4,9 @@
 // Tokens are stored as SHA-256 digests inside tokens.sqlite in the configured
 // data directory; the plaintext secret is returned only once when it is
 // created. The package has no dependency on the router, MCP server or instance
-// registry: callers mount Middleware() around transport HTTP handlers, mount
-// Handler() on the management API outside that middleware, and call
+// registry: callers mount Middleware() around transport HTTP handlers, and
+// PathMiddleware() under /t/ for the token in the path, mount Handler() on the
+// management API outside both, and call
 // Authorize(tokens.TokenFromContext(ctx), toolName) before every tool call.
 package tokens
 
