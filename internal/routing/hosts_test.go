@@ -3,7 +3,9 @@ package routing
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +111,68 @@ func TestHostHeaderOnALoopbackConnection(t *testing.T) {
 					t.Errorf("%s: Host %q was served: %d %q", probe.name, tc.host, status, body)
 				case !tc.allowed && !strings.Contains(body, "invalid Host header"):
 					t.Errorf("%s: the refusal should say why, got %d %q", probe.name, status, body)
+				}
+			}
+		})
+	}
+}
+
+// answerOn serves one probe in-process with local as the address the
+// connection was accepted on, which is what net/http records for a real
+// connection. The loopback listener of hostHarness cannot show how a connection
+// on any other address is treated, and that is the case of a request that
+// reaches the server through a container's published port or a LAN address.
+func answerOn(t *testing.T, h *harness, probe hostProbe, host, local string) int {
+	t.Helper()
+	addr, err := net.ResolveTCPAddr("tcp", local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An event stream never ends by itself. The Host is judged before the
+	// handler blocks, so a short deadline is enough to read the status.
+	base := context.WithValue(context.Background(), http.LocalAddrContextKey, net.Addr(addr))
+	ctx, cancel := context.WithTimeout(base, 100*time.Millisecond)
+	defer cancel()
+	request := httptest.NewRequest(probe.method, probe.path, strings.NewReader(probe.body)).WithContext(ctx)
+	request.Host = host
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	recorder := httptest.NewRecorder()
+	h.router.ServeHTTP(recorder, request)
+	return recorder.Code
+}
+
+// The Host rules depend on the address a connection arrives on: without a list
+// only a loopback connection is checked, with one every connection is. The
+// documentation promises both, so each rule has a test on every transport.
+func TestHostHeaderDependsOnTheConnectionAddress(t *testing.T) {
+	list := []Option{WithAllowedHosts([]string{"mcp.example.com"})}
+	withOwnIP := []Option{WithAllowedHosts([]string{"mcp.example.com", "192.0.2.10"})}
+	for _, tc := range []struct {
+		name    string
+		options []Option
+		host    string
+		local   string
+		refused bool
+	}{
+		{"no list, foreign Host, IPv4 loopback connection", nil, "evil.example", "127.0.0.1:8088", true},
+		{"no list, foreign Host, IPv6 loopback connection", nil, "evil.example", "[::1]:8088", true},
+		{"no list, foreign Host, LAN connection", nil, "evil.example", "192.0.2.10:8088", false},
+		{"no list, foreign Host, IPv6 LAN connection", nil, "evil.example", "[2001:db8::10]:8088", false},
+
+		{"list, foreign Host, LAN connection", list, "evil.example", "192.0.2.10:8088", true},
+		{"list, foreign Host, loopback connection", list, "evil.example", "127.0.0.1:8088", true},
+		{"list, listed Host, LAN connection", list, "mcp.example.com", "192.0.2.10:8088", false},
+		{"list, loopback Host, LAN connection", list, "localhost:8088", "192.0.2.10:8088", false},
+		{"list, the server's own address unlisted", list, "192.0.2.10:8088", "192.0.2.10:8088", true},
+		{"list, the server's own address listed", withOwnIP, "192.0.2.10:8088", "192.0.2.10:8088", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := hostHarness(t, tc.options...)
+			for _, probe := range hostProbes {
+				code := answerOn(t, h, probe, tc.host, tc.local)
+				if refused := code == http.StatusForbidden; refused != tc.refused {
+					t.Errorf("%s: Host %q on a connection to %s: status %d, want refused=%v", probe.name, tc.host, tc.local, code, tc.refused)
 				}
 			}
 		})
