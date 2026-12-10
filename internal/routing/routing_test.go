@@ -1082,6 +1082,54 @@ func TestSSEGatewayAndFixedInstance(t *testing.T) {
 	}
 }
 
+// TestSSEAnnouncesMessageEndpointsUnderTheBasePath serves the router behind a
+// handler that strips a prefix, the way the token path middleware strips
+// /t/<token>. Streams opened under the prefix announce their message endpoint
+// under it, and calls posted there work; streams opened without it are
+// unchanged.
+func TestSSEAnnouncesMessageEndpointsUnderTheBasePath(t *testing.T) {
+	registry := newMemRegistry()
+	registry.put("alpha", markerFixture(t, "alpha"))
+	type prefixKey struct{}
+	h := newHarness(t, registry, WithBasePath(func(r *http.Request) string {
+		prefix, _ := r.Context().Value(prefixKey{}).(string)
+		return prefix
+	}))
+	const prefix = "/p/a%2Fb"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rest, found := strings.CutPrefix(r.URL.EscapedPath(), prefix)
+		if !found {
+			h.router.ServeHTTP(w, r)
+			return
+		}
+		inner := r.WithContext(context.WithValue(r.Context(), prefixKey{}, prefix))
+		u := *r.URL
+		u.Path, u.RawPath = rest, ""
+		inner.URL = &u
+		h.router.ServeHTTP(w, inner)
+	}))
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct{ ssePath, message string }{
+		{prefix + "/sse", prefix + "/message"},
+		{prefix + "/db/alpha/sse", prefix + "/db/alpha/message"},
+		{"/sse", "/message"},
+		{"/db/alpha/sse", "/db/alpha/message"},
+	} {
+		client := dialSSE(t, server.URL, tc.ssePath)
+		if want := server.URL + tc.message + "?sessionId="; !strings.HasPrefix(client.messageURL, want) {
+			t.Fatalf("%s announced %q, want a URL starting with %q", tc.ssePath, client.messageURL, want)
+		}
+		arguments := map[string]any{"sql": "SELECT value FROM marker"}
+		if !strings.Contains(tc.ssePath, "/db/") {
+			arguments["instance"] = "alpha"
+		}
+		if payload, ok := client.call(t, toolQuery, arguments); !ok || payload["instance"] != "alpha" {
+			t.Fatalf("%s: query through the announced endpoint failed: %v", tc.ssePath, payload)
+		}
+	}
+}
+
 func TestSSEAuthorizerSeesRequestContext(t *testing.T) {
 	registry := newMemRegistry()
 	registry.put("alpha", markerFixture(t, "alpha"))
