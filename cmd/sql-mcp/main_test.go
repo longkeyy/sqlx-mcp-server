@@ -640,6 +640,26 @@ func TestRunServeUsesTheConfiguredAdminToken(t *testing.T) {
 // without a usable admin token: a short configured token is a configuration
 // error, and a token file that is too short or is not a file is a runtime
 // failure. Neither prints the token.
+func TestRunServeRefusesAnAdminTokenFileHoldingTheMCPToken(t *testing.T) {
+	token := randomToken(t)
+	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, "admin-token")
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir, "--auth-token", token}, nil, nil)
+	if result.code != exitRuntime {
+		t.Fatalf("exit=%d, want %d (stderr=%q)", result.code, exitRuntime, result.stderr)
+	}
+	if !strings.Contains(result.stderr, "Startup error: admin token:") || !strings.Contains(result.stderr, path) ||
+		!strings.Contains(result.stderr, "AUTH_TOKEN") || strings.Contains(result.stderr, token) {
+		t.Fatalf("stderr must name the file and AUTH_TOKEN, and not the token: %q", result.stderr)
+	}
+	if strings.Contains(result.stderr, "on http://") {
+		t.Fatalf("serve listened although MCP clients could manage it: %q", result.stderr)
+	}
+}
+
 func TestRunServeRefusesAnUnusableAdminToken(t *testing.T) {
 	short := "short-admin"
 	result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", t.TempDir(), "--admin-token", short}, nil, nil)

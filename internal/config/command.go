@@ -116,10 +116,14 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 		default:
 			appConfig.Listen = DefaultServeListen
 		}
-		// The error names the setting only: the value is a credential.
+		// The errors name the settings only: the values are credentials.
 		if appConfig.AdminToken != "" {
 			if err := adminauth.CheckToken(appConfig.AdminToken); err != nil {
 				return nil, fmt.Errorf("admin token (%s or --admin-token): %w", envAdminToken, err)
+			}
+			// Otherwise every MCP client could manage the server.
+			if appConfig.AdminToken == appConfig.AuthToken {
+				return nil, fmt.Errorf("admin token (%s or --admin-token) must differ from the MCP token (%s or --auth-token)", envAdminToken, envAuthToken)
 			}
 		}
 	}

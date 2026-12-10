@@ -165,6 +165,31 @@ func TestParseConfigRejectsAShortAdminTokenForServe(t *testing.T) {
 	}
 }
 
+// One value for both settings would let every MCP client manage the server.
+func TestParseConfigRefusesAnAdminTokenThatIsAlsoTheMCPToken(t *testing.T) {
+	shared := "shared-" + rand.Text()
+	for _, tc := range []struct {
+		args []string
+		env  map[string]string
+	}{
+		{[]string{"serve", "--auth-token", shared, "--admin-token", shared}, nil},
+		{[]string{"serve"}, map[string]string{envAuthToken: shared, envAdminToken: " " + shared + " "}},
+		{[]string{"serve", "--admin-token", shared}, map[string]string{envAuthToken: shared}},
+	} {
+		_, err := ParseArgs(tc.args, tc.env)
+		if err == nil {
+			t.Fatalf("%v %v: accepted the MCP token as the admin token", tc.args, tc.env)
+		}
+		message := err.Error()
+		if !strings.Contains(message, "ADMIN_TOKEN") || !strings.Contains(message, "AUTH_TOKEN") || strings.Contains(message, shared) {
+			t.Fatalf("the error should name both settings but not echo the token: %v", err)
+		}
+	}
+	if _, err := ParseArgs([]string{"serve", "--auth-token", rand.Text(), "--admin-token", rand.Text()}, nil); err != nil {
+		t.Fatalf("different tokens were refused: %v", err)
+	}
+}
+
 func TestParseConfigLoadsNamedDatabases(t *testing.T) {
 	config, err := parseConfig(nil, map[string]string{
 		"DB_APP_URL":            "sqlite:///tmp/app.db",

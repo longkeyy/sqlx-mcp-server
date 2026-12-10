@@ -39,6 +39,13 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 		logger.Printf("Startup error: %v", err)
 		return exitRuntime
 	}
+	// Configuration refuses a configured admin token equal to AUTH_TOKEN; a
+	// token file holding it would equally let every MCP client manage the
+	// server.
+	if cfg.AuthToken != "" && guard.Valid(cfg.AuthToken) {
+		logger.Printf("Startup error: admin token: %s holds the MCP token AUTH_TOKEN; give the admin token its own value", guard.Path())
+		return exitRuntime
+	}
 	logAdminToken(logger, guard)
 	router, err := newManagedRouter(manager, auth)
 	if err != nil {
