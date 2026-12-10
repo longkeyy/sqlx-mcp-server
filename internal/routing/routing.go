@@ -32,19 +32,35 @@ type Registry interface {
 	Resolve(context.Context, string) (config.DatabaseConfig, error)
 }
 
-// Authorizer is invoked before every tools/call with the request context and
-// the MCP tool name. A non-nil error blocks the call before any SQL is
-// executed. The context is the one handed to ServeHTTP, so wiring code can
-// read authenticated identity from it on both transports.
-type Authorizer func(context.Context, string) error
+// Authorizer is invoked before every tools/call with the request context, the
+// target instance ID and the MCP tool name; the instance is "" for
+// list_instances, which targets none. A non-nil error blocks the call before
+// the instance is resolved, so a refused instance and an unknown one get the
+// same answer, and before any SQL is executed. The context is the one handed
+// to ServeHTTP, so wiring code can read authenticated identity from it on both
+// transports.
+type Authorizer func(ctx context.Context, instance, tool string) error
+
+// Scope returns, for the caller in ctx, a function that reports whether the
+// caller may reach the instance with an ID. list_instances lists only those
+// instances, and the fixed endpoints of the others answer 404, as an unknown
+// instance's do. A listing or request reads the scope once.
+type Scope func(ctx context.Context) (func(instance string) bool, error)
 
 // Option configures a Router.
 type Option func(*Router)
 
 // WithAuthorizer installs a per-call authorization hook. Passing nil (or not
 // supplying the option at all) leaves the router unrestricted.
-func WithAuthorizer(authorize func(context.Context, string) error) Option {
+func WithAuthorizer(authorize func(ctx context.Context, instance, tool string) error) Option {
 	return func(r *Router) { r.authorize = authorize }
+}
+
+// WithScope limits what each caller sees to the instances its scope reaches.
+// Without it every caller sees every instance. Tool calls are still checked
+// by the Authorizer alone.
+func WithScope(scope func(ctx context.Context) (func(instance string) bool, error)) Option {
+	return func(r *Router) { r.scope = scope }
 }
 
 // WithBasePath sets the function that returns the path prefix a request came
@@ -63,6 +79,7 @@ var ErrClosed = errors.New("routing: router is closed")
 type Router struct {
 	registry  Registry
 	authorize Authorizer
+	scope     Scope
 	basePath  func(*http.Request) string
 
 	unified     *mcpserver.MCPServer
@@ -139,7 +156,9 @@ func (r *Router) sseOptions(options ...mcpserver.SSEOption) []mcpserver.SSEOptio
 //	/db/{id}/message    fixed instance message endpoint
 //
 // Unknown paths are always 404, even after Close. Known paths answer 503 once
-// the router has been closed.
+// the router has been closed. With WithScope, the fixed endpoints of an
+// instance outside the caller's scope answer 404 for every method, as an
+// unknown instance's do, and 503 when the scope cannot be read.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	path := req.URL.EscapedPath()
 
@@ -169,6 +188,17 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// tools/list is no tool call, yet the fixed tool descriptions carry the
+	// instance's database, dialect and memo: check the scope at the door.
+	reachable, err := r.reaches(req.Context(), id)
+	if err != nil {
+		http.Error(w, "cannot check access to this instance", http.StatusServiceUnavailable)
+		return
+	}
+	if !reachable {
+		http.NotFound(w, req)
+		return
+	}
 	endpoint, err := r.fixedEndpoint(req.Context(), id)
 	if err != nil {
 		// An unknown or removed instance has no endpoint at all. Sessions that
@@ -185,6 +215,32 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case "message":
 		endpoint.sse.MessageHandler().ServeHTTP(w, req)
 	}
+}
+
+// reaches reports whether the caller in ctx may reach the instance id. Without
+// a scope, every caller reaches every instance.
+func (r *Router) reaches(ctx context.Context, id string) (bool, error) {
+	allowed, err := r.reachable(ctx)
+	if err != nil {
+		return false, err
+	}
+	return allowed(id), nil
+}
+
+// reachable reads the caller's scope once. A scope that returns no function
+// reaches nothing.
+func (r *Router) reachable(ctx context.Context) (func(string) bool, error) {
+	if r.scope == nil {
+		return func(string) bool { return true }, nil
+	}
+	allowed, err := r.scope(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if allowed == nil {
+		return func(string) bool { return false }, nil
+	}
+	return allowed, nil
 }
 
 func (r *Router) isClosed() bool {

@@ -21,7 +21,8 @@ const (
 //
 // Middleware only authenticates the HTTP request. Tool permissions are not
 // checked here: every tool call must still invoke
-// Authorize(TokenFromContext(ctx), tool) so that revocations and the execute
+// Authorize(TokenFromContext(ctx), instance, tool) so that revocations, the
+// token's instances and the execute
 // flag apply to already-established sessions. The token query parameter is
 // left untouched because SSE transports propagate it to message endpoints.
 func (m *Manager) Middleware(next http.Handler) http.Handler {

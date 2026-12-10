@@ -21,7 +21,8 @@ Both credentials travel in plain HTTP. For access from other hosts, put the
 server behind a TLS reverse proxy or a VPN; the proxy must preserve the public
 host.
 
-`/mcp` and `/sse` discover instances with `list_instances`; database tool calls
+`/mcp` and `/sse` discover the instances their token reaches with
+`list_instances`; database tool calls
 must supply `instance`. `/db/ID/mcp` and `/db/ID/sse` bind a single instance and
 reject any supplied instance argument. Legacy SSE messages use `/message` or
 `/db/ID/message`. Changing the UI default never reroutes gateway calls.
@@ -42,10 +43,25 @@ data directory securely; DSNs are protected by filesystem permissions, not encry
 Tokens are shown only at creation and stored as digests. Next to a new token,
 the UI lists the addresses that carry it in the path, built from the address the
 browser uses: `/t/TOKEN/mcp` for the gateway and `/t/TOKEN/db/ID/mcp` for each
-instance, each with a copy button. A switch turns them into `/sse` addresses for
-clients that only speak SSE, and a client config in the `mcpServers` format
-names one server per instance (`sql-ID`), or the gateway (`sql`) when there is
-no instance.
+instance the token reaches, each with a copy button. A switch turns them into
+`/sse` addresses for clients that only speak SSE, and a client config in the
+`mcpServers` format names one server per instance (`sql-ID`), or the gateway
+(`sql`) when there is no instance.
+
+A new token reaches every instance, including ones added later, unless
+**Only the instances chosen here** limits it to the instances picked in the
+list; the API takes them as `instances` in `POST /api/tokens`. The token list
+tags what each token reaches. A limited token's `list_instances` shows its
+instances alone, its calls on other instances fail as for a missing instance,
+and the fixed routes of other instances answer 404. Deleting an instance
+removes it from every token, and an instance added later in the UI or the API
+under the same ID is not theirs; **No instances** marks a token whose instances
+were all deleted. Nothing clears the grants to environment instances: they
+survive the variable's removal and apply again when it comes back, unless an
+instance was created under that ID meanwhile. A variable that comes back
+pointing at another database is reached by those tokens, so revoke them first,
+and an environment instance hides a stored one with the same ID, which makes
+tokens limited to that ID reach the environment's database.
 
 Execute-disabled tokens cannot call `execute`; database account privileges
 remain the real read/write boundary. Revocation applies to later calls on existing sessions, including SSE.

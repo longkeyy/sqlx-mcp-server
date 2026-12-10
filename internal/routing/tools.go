@@ -209,13 +209,20 @@ type listInstancesResponse struct {
 	Instances []instanceDescriptor `json:"instances"`
 }
 
-// listInstancesHandler is discovery on the unified endpoint. Status only
-// reports what the registry knows ("available"); probing each database during
-// discovery would slow the call down and turn one broken instance into a
-// failed listing.
+// listInstancesHandler is discovery on the unified endpoint. It lists only the
+// instances in the caller's scope, and fails whole when the scope cannot be
+// read. Status only reports what the registry knows ("available"); probing
+// each database during discovery would slow the call down and turn one broken
+// instance into a failed listing.
 func (r *Router) listInstancesHandler(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if err := r.authorizeTool(ctx, toolListInstances); err != nil {
+	if err := r.authorizeTool(ctx, "", toolListInstances); err != nil {
 		return toolError("%v", err), nil
+	}
+	reachable, err := r.reachable(ctx)
+	if err != nil {
+		// Like the fixed endpoints, say that the scope could not be read and
+		// keep the cause, which may name the token store, to ourselves.
+		return toolError("failed to list instances: cannot check which instances this token reaches"), nil
 	}
 	configs, err := r.registry.List(ctx)
 	if err != nil {
@@ -223,6 +230,9 @@ func (r *Router) listInstancesHandler(ctx context.Context, _ mcp.CallToolRequest
 	}
 	instances := make([]instanceDescriptor, 0, len(configs))
 	for _, cfg := range configs {
+		if !reachable(cfg.ID) {
+			continue
+		}
 		descriptor := instanceDescriptor{ID: cfg.ID, Name: cfg.Name, Memo: cfg.Memo, Status: "available"}
 		if parsed, parseErr := dsn.Parse(cfg.DSN); parseErr == nil {
 			descriptor.Dialect = parsed.Driver.DisplayName()
@@ -264,14 +274,15 @@ func (r *Router) handleFixedTool(ctx context.Context, id, name string, request m
 	return r.callInstance(ctx, id, name, arguments)
 }
 
-// authorizeTool runs the configured authorizer before a tool does any work. It
-// sees the request context, so token middleware can attach identity on both
-// transports; a missing identity is a denial, not a bypass.
-func (r *Router) authorizeTool(ctx context.Context, name string) error {
+// authorizeTool runs the configured authorizer before a tool does any work,
+// with the target instance ("" for none). It sees the request context, so
+// token middleware can attach identity on both transports; a missing identity
+// is a denial, not a bypass.
+func (r *Router) authorizeTool(ctx context.Context, instance, name string) error {
 	if r.authorize == nil {
 		return nil
 	}
-	if err := r.authorize(ctx, name); err != nil {
+	if err := r.authorize(ctx, instance, name); err != nil {
 		return fmt.Errorf("tool %q is not authorized: %w", name, err)
 	}
 	return nil

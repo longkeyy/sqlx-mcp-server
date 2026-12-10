@@ -1,13 +1,16 @@
-// Package tokens provides persistent API token management and per-tool
-// authorization for HTTP transports.
+// Package tokens provides persistent API token management and per-tool,
+// per-instance authorization for HTTP transports.
 //
 // Tokens are stored as SHA-256 digests inside tokens.sqlite in the configured
 // data directory; the plaintext secret is returned only once when it is
-// created. The package has no dependency on the router, MCP server or instance
-// registry: callers mount Middleware() around transport HTTP handlers, and
-// PathMiddleware() under /t/ for the token in the path, mount Handler() on the
-// management API outside both, and call
-// Authorize(tokens.TokenFromContext(ctx), toolName) before every tool call.
+// created. A token reaches every instance, or only the instances it was
+// created for. The package has no dependency on the router, MCP server or
+// instance registry: callers pass WithInstanceIDs to Open, mount Middleware()
+// around transport HTTP handlers, and PathMiddleware() under /t/ for the token
+// in the path, mount Handler() on the management API outside both, call
+// Authorize(tokens.TokenFromContext(ctx), instance, toolName) before every
+// tool call, Scope to filter instances, and ForgetInstance when an instance
+// is created or deleted.
 package tokens
 
 import (
@@ -21,6 +24,10 @@ var (
 	// ErrForbidden reports an authenticated credential that may not invoke the
 	// requested tool (for example, execute without allow_execute).
 	ErrForbidden = errors.New("tokens: forbidden")
+	// ErrConflict reports that an instance named by a new token was deleted or
+	// created again while the token was being created. Nothing was stored, and
+	// the request may be repeated.
+	ErrConflict = errors.New("tokens: an instance changed while the token was created")
 	// ErrClosed reports that the manager was closed and can no longer serve
 	// requests. Authorization fails closed in that state.
 	ErrClosed = errors.New("tokens: manager closed")

@@ -54,6 +54,10 @@ type Manager struct {
 	db       *sql.DB
 	external map[string]config.DatabaseConfig
 
+	// forget drops whatever other stores hold under an instance ID; see
+	// SetForget. Nil forgets nothing.
+	forget func(ctx context.Context, id string) error
+
 	// mu guards closed. Operations hold the read lock for their whole
 	// duration so Close waits for in-flight store access.
 	mu     sync.RWMutex
@@ -159,6 +163,37 @@ func ensureStoreFile(path string) error {
 		if err := os.Chmod(path, 0o600); err != nil {
 			return fmt.Errorf("instances: restrict store file: %w", err)
 		}
+	}
+	return nil
+}
+
+// SetForget installs forget before serving. Creating or deleting a stored
+// instance calls it with the instance ID inside the change's transaction, so
+// the change is made only if forget succeeds, and before anyone can see it.
+//
+// The token store uses it to drop the grants it holds for the ID: a deleted
+// instance leaves no grant behind, and a new stored instance starts with
+// none, even one that reuses the ID of an instance that is gone, or of an
+// instance from the environment that is no longer configured. A token being
+// created for the ID at the same moment is refused by the token store, so no
+// grant slips in between.
+//
+// Instances from the environment are never created or deleted here, so
+// forget is not called for them. Their grants stay when the variable is
+// removed or points at another database, and an environment instance hides a
+// stored one with the same ID without clearing anything: tokens limited to
+// that ID reach the database the environment names.
+func (m *Manager) SetForget(forget func(ctx context.Context, id string) error) {
+	m.forget = forget
+}
+
+// forgetID calls the forget hook, if any.
+func (m *Manager) forgetID(ctx context.Context, id string) error {
+	if m.forget == nil {
+		return nil
+	}
+	if err := m.forget(ctx, id); err != nil {
+		return fmt.Errorf("forget instance %q: %w", id, err)
 	}
 	return nil
 }

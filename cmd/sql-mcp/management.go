@@ -20,18 +20,12 @@ import (
 )
 
 func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Logger) int {
-	manager, err := instances.Open(cfg.DataDir)
+	manager, auth, err := openStores(cfg.DataDir, cfg.AuthToken, cfg.Databases)
 	if err != nil {
-		logger.Printf("Management store: %v", err)
+		logger.Printf("Startup error: %v", err)
 		return exitRuntime
 	}
 	defer manager.Close()
-	manager.SetExternal(cfg.Databases)
-	auth, err := tokens.Open(cfg.DataDir, cfg.AuthToken)
-	if err != nil {
-		logger.Printf("Token store: %v", err)
-		return exitRuntime
-	}
 	defer auth.Close()
 	// The stores have created the data directory, which holds the token file.
 	guard, err := adminauth.Load(cfg.AdminToken, cfg.DataDir)
@@ -67,6 +61,37 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 	return serveHTTP(ctx, srv, listener, logger, shutdownTimeout)
 }
 
+// openStores opens the instance store and the token store in dataDir, with
+// the instances from the environment, and links them. A token can be limited
+// only to instances that exist, those from the environment included; creating
+// or deleting a stored instance drops the grants held under its ID, so no
+// token reaches a new instance before it is granted. On error nothing is left
+// open.
+func openStores(dataDir, legacyToken string, databases []config.DatabaseConfig) (*instances.Manager, *tokens.Manager, error) {
+	manager, err := instances.Open(dataDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("management store: %w", err)
+	}
+	manager.SetExternal(databases)
+	auth, err := tokens.Open(dataDir, legacyToken, tokens.WithInstanceIDs(func(ctx context.Context) ([]string, error) {
+		configs, err := manager.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, len(configs))
+		for i, c := range configs {
+			ids[i] = c.ID
+		}
+		return ids, nil
+	}))
+	if err != nil {
+		_ = manager.Close()
+		return nil, nil, fmt.Errorf("token store: %w", err)
+	}
+	manager.SetForget(auth.ForgetInstance)
+	return manager, auth, nil
+}
+
 // logAdminToken says where the admin token came from. It never logs the token.
 func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
 	switch guard.Source() {
@@ -80,13 +105,22 @@ func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
 }
 
 // newManagedRouter builds the MCP router over the instance manager. Every tool
-// call is authorized against the token store, using the credential that the
-// HTTP middleware put in the request context. SSE streams opened under
-// /t/<token> announce their message endpoint under the same prefix.
+// call is authorized against the token store, for its target instance, using
+// the credential that the HTTP middleware put in the request context; the
+// token's scope also decides which instances list_instances shows and which
+// fixed endpoints open. SSE streams opened under /t/<token> announce their
+// message endpoint under the same prefix.
 func newManagedRouter(manager *instances.Manager, auth *tokens.Manager) (*routing.Router, error) {
 	return routing.New(manager,
-		routing.WithAuthorizer(func(ctx context.Context, tool string) error {
-			return auth.Authorize(tokens.TokenFromContext(ctx), tool)
+		routing.WithAuthorizer(func(ctx context.Context, instance, tool string) error {
+			return auth.Authorize(tokens.TokenFromContext(ctx), instance, tool)
+		}),
+		routing.WithScope(func(ctx context.Context) (func(string) bool, error) {
+			scope, err := auth.Scope(tokens.TokenFromContext(ctx))
+			if err != nil {
+				return nil, err
+			}
+			return scope.Allows, nil
 		}),
 		routing.WithBasePath(func(r *http.Request) string {
 			return tokens.PathPrefix(r.Context())

@@ -21,7 +21,7 @@ const (
 	// storeFileName is the token database kept inside the data directory so it
 	// never shares migration ownership with other modules.
 	storeFileName = "tokens.sqlite"
-	schemaVersion = 1
+	schemaVersion = 2
 
 	settingAuthEnabled = "auth_enabled"
 	migrationBudget    = 10 * time.Second
@@ -30,10 +30,17 @@ const (
 
 // record is the non-secret metadata kept for each token. The plaintext token
 // and its digest never leave the store package.
+//
+// A token reaches every instance, including ones added later, when
+// AllInstances is set; otherwise only the instance IDs in Instances, sorted,
+// which may be none once those instances are deleted. The flag is explicit so
+// that losing its last instance never turns a limited token into one for all.
 type record struct {
 	ID           string
 	Name         string
 	AllowExecute bool
+	AllInstances bool
+	Instances    []string
 	CreatedAt    string
 }
 
@@ -148,6 +155,24 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			}
 		}
 	}
+	if version < 2 {
+		// Tokens from version 1 keep reaching every instance.
+		stmts := []string{
+			`ALTER TABLE tokens ADD COLUMN all_instances INTEGER NOT NULL DEFAULT 1 CHECK (all_instances IN (0, 1))`,
+			`CREATE TABLE token_instances (
+				token_id    TEXT NOT NULL,
+				instance_id TEXT NOT NULL,
+				PRIMARY KEY (token_id, instance_id)
+			)`,
+			`CREATE INDEX token_instances_by_instance ON token_instances (instance_id)`,
+			`PRAGMA user_version = 2`,
+		}
+		for _, stmt := range stmts {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("tokens: migrate store: %w", err)
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("tokens: commit migration: %w", err)
 	}
@@ -173,12 +198,13 @@ func (s *store) authRequired(ctx context.Context) (bool, error) {
 	return enabled, nil
 }
 
+// lookup returns the token whose digest is tokenHash, with its instances.
 func (s *store) lookup(ctx context.Context, tokenHash string) (record, bool, error) {
 	rec := record{}
-	var allowExecute int
+	var allowExecute, allInstances int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, allow_execute, created_at FROM tokens WHERE token_hash = ?`,
-		tokenHash).Scan(&rec.ID, &rec.Name, &allowExecute, &rec.CreatedAt)
+		SELECT id, name, allow_execute, all_instances, created_at FROM tokens WHERE token_hash = ?`,
+		tokenHash).Scan(&rec.ID, &rec.Name, &allowExecute, &allInstances, &rec.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return record{}, false, nil
 	}
@@ -186,7 +212,51 @@ func (s *store) lookup(ctx context.Context, tokenHash string) (record, bool, err
 		return record{}, false, fmt.Errorf("tokens: look up token: %w", err)
 	}
 	rec.AllowExecute = allowExecute == 1
+	rec.AllInstances = allInstances == 1
+	rec.Instances = []string{}
+	if rec.AllInstances {
+		return rec, true, nil
+	}
+	scopes, err := readInstances(ctx, s.db, rec.ID)
+	if err != nil {
+		return record{}, false, err
+	}
+	rec.Instances = scopes[rec.ID]
+	if rec.Instances == nil {
+		rec.Instances = []string{}
+	}
 	return rec, true, nil
+}
+
+// queryer is a *sql.DB or a *sql.Tx.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// readInstances returns the instance IDs granted to each limited token,
+// sorted; with a tokenID, only to that token.
+func readInstances(ctx context.Context, q queryer, tokenID string) (map[string][]string, error) {
+	query, args := `SELECT token_id, instance_id FROM token_instances ORDER BY token_id, instance_id`, []any{}
+	if tokenID != "" {
+		query, args = `SELECT token_id, instance_id FROM token_instances WHERE token_id = ? ORDER BY instance_id`, []any{tokenID}
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("tokens: read token instances: %w", err)
+	}
+	defer rows.Close()
+	scopes := make(map[string][]string)
+	for rows.Next() {
+		var token, instance string
+		if err := rows.Scan(&token, &instance); err != nil {
+			return nil, fmt.Errorf("tokens: read token instances: %w", err)
+		}
+		scopes[token] = append(scopes[token], instance)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("tokens: read token instances: %w", err)
+	}
+	return scopes, nil
 }
 
 func (s *store) create(ctx context.Context, rec record, tokenHash string) error {
@@ -197,10 +267,17 @@ func (s *store) create(ctx context.Context, rec record, tokenHash string) error 
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO tokens (id, name, token_hash, allow_execute, created_at)
-		VALUES (?, ?, ?, ?, ?)`,
-		rec.ID, rec.Name, tokenHash, boolToInt(rec.AllowExecute), rec.CreatedAt); err != nil {
+		INSERT INTO tokens (id, name, token_hash, allow_execute, all_instances, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Name, tokenHash, boolToInt(rec.AllowExecute), boolToInt(rec.AllInstances), rec.CreatedAt); err != nil {
 		return fmt.Errorf("tokens: insert token: %w", err)
+	}
+	for _, instance := range rec.Instances {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO token_instances (token_id, instance_id) VALUES (?, ?)`,
+			rec.ID, instance); err != nil {
+			return fmt.Errorf("tokens: insert token instance: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO settings (key, value) VALUES (?, '1')
@@ -215,8 +292,14 @@ func (s *store) create(ctx context.Context, rec record, tokenHash string) error 
 }
 
 func (s *store) list(ctx context.Context) ([]record, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, allow_execute, created_at FROM tokens ORDER BY seq`)
+	// One read transaction, so the tokens and their instances agree.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("tokens: list tokens: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, name, allow_execute, all_instances, created_at FROM tokens ORDER BY seq`)
 	if err != nil {
 		return nil, fmt.Errorf("tokens: list tokens: %w", err)
 	}
@@ -225,15 +308,28 @@ func (s *store) list(ctx context.Context) ([]record, error) {
 	records := make([]record, 0)
 	for rows.Next() {
 		rec := record{}
-		var allowExecute int
-		if err := rows.Scan(&rec.ID, &rec.Name, &allowExecute, &rec.CreatedAt); err != nil {
+		var allowExecute, allInstances int
+		if err := rows.Scan(&rec.ID, &rec.Name, &allowExecute, &allInstances, &rec.CreatedAt); err != nil {
 			return nil, fmt.Errorf("tokens: scan token: %w", err)
 		}
 		rec.AllowExecute = allowExecute == 1
+		rec.AllInstances = allInstances == 1
+		rec.Instances = []string{}
 		records = append(records, rec)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("tokens: list tokens: %w", err)
+	}
+	rows.Close()
+
+	scopes, err := readInstances(ctx, tx, "")
+	if err != nil {
+		return nil, err
+	}
+	for i := range records {
+		if granted := scopes[records[i].ID]; !records[i].AllInstances && granted != nil {
+			records[i].Instances = granted
+		}
 	}
 	return records, nil
 }
@@ -247,6 +343,9 @@ func (s *store) delete(ctx context.Context, id string) (bool, error) {
 	}
 	defer tx.Rollback()
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM token_instances WHERE token_id = ?`, id); err != nil {
+		return false, fmt.Errorf("tokens: revoke token: %w", err)
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE id = ?`, id)
 	if err != nil {
 		return false, fmt.Errorf("tokens: revoke token: %w", err)
@@ -259,6 +358,22 @@ func (s *store) delete(ctx context.Context, id string) (bool, error) {
 		return false, fmt.Errorf("tokens: commit revocation: %w", err)
 	}
 	return affected > 0, nil
+}
+
+// forgetInstance removes every grant of instance.
+func (s *store) forgetInstance(ctx context.Context, instance string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("tokens: begin forgetting an instance: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM token_instances WHERE instance_id = ?`, instance); err != nil {
+		return fmt.Errorf("tokens: forget instance: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("tokens: commit forgetting an instance: %w", err)
+	}
+	return nil
 }
 
 // newTokenSecret returns a URL-safe high-entropy bearer token. The prefix makes

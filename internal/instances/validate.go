@@ -54,10 +54,16 @@ func normalizeID(raw string) (string, error) {
 	return id, nil
 }
 
+// canonicalID writes an ID the way instance IDs are written, trimmed and in
+// lower case, without judging whether it is a valid one.
+func canonicalID(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
 // lookupID canonicalises an ID taken from a URL path. A value that cannot be
 // a stored ID is reported as not found rather than as a validation failure.
 func lookupID(raw string) (string, bool) {
-	id := strings.ToLower(strings.TrimSpace(raw))
+	id := canonicalID(raw)
 	if id == "" || len(id) > maxIDLength || !idPattern.MatchString(id) {
 		return "", false
 	}

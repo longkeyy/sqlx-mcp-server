@@ -1,5 +1,6 @@
 import ConnectionFields from "./ConnectionFields.jsx";
 import TokenAddresses from "./TokenAddresses.jsx";
+import { addressIds, scopeRequest, scopeTags } from "./tokenScope.mjs";
 import {
   AuthRequired,
   SignedOut,
@@ -19,6 +20,8 @@ import {
   Button,
   Input,
   Modal,
+  Radio,
+  Select,
   Switch,
   Card,
   Space,
@@ -63,7 +66,7 @@ function App() {
     [def, D] = S(""),
     [error, E] = S(""),
     [form, F] = S(null),
-    [secret, Q] = S(""),
+    [issued, Q] = S(null),
     [del, X] = S(null),
     [status, ST] = S({}),
     [browse, B] = S(null),
@@ -94,7 +97,7 @@ function App() {
     O([]);
     C("");
     CL(null);
-    Q("");
+    Q(null);
     run(load);
   }
   async function load() {
@@ -112,7 +115,7 @@ function App() {
       V(location.pathname === "/tokens" ? "tokens" : "instances");
       B(null);
       CL(null);
-      Q("");
+      Q(null);
       F(null);
       X(null);
     };
@@ -124,7 +127,7 @@ function App() {
     V(v);
     B(null);
     CL(null);
-    Q("");
+    Q(null);
     history.pushState({}, "", "/" + v);
   }
   // The token typed in the prompt; browsers can only send visible ASCII in
@@ -264,7 +267,9 @@ function App() {
                     danger
                     data-testid="instance-delete"
                     disabled={i.source && i.source !== "managed"}
-                    onClick={() => X({ path: "/instances/" + i.id })}
+                    onClick={() =>
+                      X({ path: "/instances/" + i.id, instance: true })
+                    }
                   >
                     Delete
                   </Button>
@@ -330,23 +335,33 @@ function App() {
             data-testid="token-add"
             type="primary"
             onClick={() => {
-              Q("");
-              F({ kind: "token", name: "", allow_execute: false });
+              Q(null);
+              F({
+                kind: "token",
+                name: "",
+                allow_execute: false,
+                all_instances: true,
+                instances: [],
+              });
             }}
           >
             Create token
           </Button>
-          {secret && (
+          {issued && (
             <Alert
               message="Copy now. This token is shown only once."
               description={
                 <>
-                  <Typography.Text copyable={{ text: secret }}>
-                    <code data-testid="token-secret">{secret}</code>
+                  <Typography.Text copyable={{ text: issued.token }}>
+                    <code data-testid="token-secret">{issued.token}</code>
                   </Typography.Text>
                   <TokenAddresses
-                    token={secret}
-                    ids={instances.map((i) => i.id)}
+                    token={issued.token}
+                    all={issued.all_instances !== false}
+                    ids={addressIds(
+                      issued,
+                      instances.map((i) => i.id),
+                    )}
                   />
                 </>
               }
@@ -360,6 +375,13 @@ function App() {
                 title={t.name}
               >
                 <Tag>{t.allow_execute ? "Allow writes" : "Read only"}</Tag>
+                <span data-testid="token-scope">
+                  {scopeTags(t).map(({ label, warning }) => (
+                    <Tag key={label} color={warning ? "warning" : "blue"}>
+                      {label}
+                    </Tag>
+                  ))}
+                </span>
                 <Button
                   danger
                   data-testid="token-revoke"
@@ -398,8 +420,12 @@ function App() {
                   const r = await api("/tokens", "POST", {
                     name: form.name,
                     allow_execute: form.allow_execute,
+                    ...scopeRequest({
+                      all: form.all_instances,
+                      ids: form.instances,
+                    }),
                   });
-                  Q(r.token);
+                  Q(r);
                 } else {
                   const { kind, edit, dsn, ...rest } = form;
                   const connectionDSN = !edit || form.replace ? dsn : undefined;
@@ -474,15 +500,51 @@ function App() {
                 </label>
               </>
             ) : (
-              <label>
-                Allow writes{" "}
-                <Switch
-                  aria-label="Allow writes"
-                  data-testid="token-allow-execute"
-                  checked={form.allow_execute}
-                  onChange={(v) => F({ ...form, allow_execute: v })}
+              <>
+                <label>
+                  Allow writes{" "}
+                  <Switch
+                    aria-label="Allow writes"
+                    data-testid="token-allow-execute"
+                    checked={form.allow_execute}
+                    onChange={(v) => F({ ...form, allow_execute: v })}
+                  />
+                </label>
+                <Radio.Group
+                  data-testid="token-scope-choice"
+                  value={form.all_instances ? "all" : "some"}
+                  onChange={(e) =>
+                    F({ ...form, all_instances: e.target.value === "all" })
+                  }
+                  options={[
+                    {
+                      value: "all",
+                      label: "Every instance, including ones added later",
+                    },
+                    {
+                      value: "some",
+                      label: "Only the instances chosen here",
+                      disabled: instances.length === 0,
+                    },
+                  ]}
                 />
-              </label>
+                {!form.all_instances && (
+                  <label data-testid="token-instances">
+                    Instances
+                    <Select
+                      mode="multiple"
+                      style={{ width: "100%" }}
+                      placeholder="Choose instances"
+                      value={form.instances}
+                      onChange={(ids) => F({ ...form, instances: ids })}
+                      options={instances.map((i) => ({
+                        value: i.id,
+                        label: i.id,
+                      }))}
+                    />
+                  </label>
+                )}
+              </>
             )}
             <Button
               type="primary"
@@ -512,7 +574,7 @@ function App() {
               run(async () => {
                 await api(del.path, "DELETE");
                 X(null);
-                Q("");
+                Q(null);
                 B(null);
                 await load();
               })
@@ -523,6 +585,12 @@ function App() {
         }
       >
         This removes the selected item.
+        {del?.instance && (
+          <p data-testid="delete-instance-tokens">
+            Tokens limited to this instance lose it for good: an instance added
+            later under the same ID is not theirs.
+          </p>
+        )}
       </Modal>
       <Modal
         open={!!login}
