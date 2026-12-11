@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Switch, Typography } from "antd";
 import { clientConfig, mcpAddresses } from "./mcpUrls.mjs";
+import { AllInstancesIcon, ConfigIcon, InstanceIcon } from "./icons.jsx";
 
 const { Paragraph, Text } = Typography;
 
@@ -21,11 +22,13 @@ export default function TokenAddresses({ token, ids, all = true }) {
   const rows = [
     {
       key: "gateway",
+      icon: <AllInstancesIcon />,
       label: all ? "All instances" : "Every instance it reaches",
       url: addresses.gateway,
     },
     ...addresses.instances.map(({ id, url }) => ({
       key: "db-" + id,
+      icon: <InstanceIcon />,
       label: id,
       url,
     })),
@@ -46,9 +49,11 @@ export default function TokenAddresses({ token, ids, all = true }) {
         />{" "}
         SSE addresses, for clients without Streamable HTTP
       </label>
-      {rows.map(({ key, label, url }) => (
+      {rows.map(({ key, icon, label, url }) => (
         <Paragraph key={key} data-testid={"token-address-" + key}>
-          <Text strong>{label}</Text>
+          <Text strong>
+            {icon} {label}
+          </Text>
           <br />
           <Text code copyable={{ text: url }} data-testid="token-address-url">
             {url}
@@ -59,7 +64,9 @@ export default function TokenAddresses({ token, ids, all = true }) {
         copyable={{ text: config }}
         data-testid="token-client-config-copy"
       >
-        <Text strong>Client config</Text>
+        <Text strong>
+          <ConfigIcon /> Client config
+        </Text>
       </Paragraph>
       <pre data-testid="token-client-config">{config}</pre>
     </div>

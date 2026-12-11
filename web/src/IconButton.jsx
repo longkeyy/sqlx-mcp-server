@@ -6,18 +6,14 @@ import { Button, Tooltip } from "antd";
 // hover and on keyboard focus. A button without a name could not be told apart
 // from its neighbours, so a missing label is an error, not a blank button.
 //
-// A disabled button gets no mouse events from the browser, so the tooltip
-// listens on a span around it.
+// A disabled button gets no mouse events from the browser. The tooltip still
+// opens because antd wraps a disabled Button it is given in a span that hears
+// the mouse for it, which is why the Button is the Tooltip's direct child.
 export default function IconButton({ icon, label, ...props }) {
   if (!label) throw new Error("IconButton needs a label");
-  const button = <Button aria-label={label} icon={icon} {...props} />;
   return (
     <Tooltip title={label} trigger={["hover", "focus"]}>
-      {props.disabled ? (
-        <span className="icon-button-disabled">{button}</span>
-      ) : (
-        button
-      )}
+      <Button aria-label={label} icon={icon} {...props} />
     </Tooltip>
   );
 }

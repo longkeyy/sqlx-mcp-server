@@ -14,6 +14,7 @@ import {
   CloseCircleFilled,
   CloudServerOutlined,
   CodeOutlined,
+  ConsoleSqlOutlined,
   DatabaseOutlined,
   DeleteOutlined,
   DownOutlined,
@@ -48,7 +49,8 @@ function decorative(Icon, className) {
   };
 }
 
-// Pages and what they list.
+// The name of the product, and the pages with what they list.
+export const BrandIcon = decorative(ConsoleSqlOutlined);
 export const InstanceIcon = decorative(DatabaseOutlined);
 export const TokenIcon = decorative(KeyOutlined);
 
@@ -99,6 +101,13 @@ export const WritesIcon = decorative(EditOutlined, "icon-writes");
 export const AllInstancesIcon = decorative(GlobalOutlined);
 export const NoInstancesIcon = decorative(WarningOutlined);
 export const ConfigIcon = decorative(CodeOutlined);
+
+// ScopeIcon is the icon for a tag from scopeTags: every instance, none, or one.
+export function ScopeIcon({ kind }) {
+  if (kind === "all") return <AllInstancesIcon />;
+  if (kind === "none") return <NoInstancesIcon />;
+  return <InstanceIcon />;
+}
 
 // The fields of a connection, as input prefixes.
 export const HostIcon = decorative(CloudServerOutlined);

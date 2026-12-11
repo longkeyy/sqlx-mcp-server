@@ -1,0 +1,282 @@
+import { test, expect } from "@playwright/test";
+
+// The management UI shows what its controls do as icons. Each icon button still
+// has a name for screen readers (its aria-label) and shows that name as a
+// tooltip, on hover and on keyboard focus. Words stay where they are the
+// information: headings, field labels, data and error messages. Only /api is
+// mocked; the page comes from the real server at BASE_URL.
+
+const refused = "dial tcp 10.0.0.9:3306: connection refused";
+const secret = "sqlmcp_" + "0a".repeat(32);
+const instances = [
+  { id: "app", name: "App", memo: "primary", source: "managed", status: "unknown" },
+  { id: "ext", name: "External", memo: "", source: "external", status: "available" },
+  { id: "down", name: "Down", memo: "", source: "managed", status: "unavailable" },
+];
+const tokens = [
+  { id: "t1", name: "reader", allow_execute: false, all_instances: true, instances: [], created_at: "2026-12-10T00:00:00Z" },
+  { id: "t2", name: "writer", allow_execute: true, all_instances: false, instances: ["app"], created_at: "2026-12-10T00:00:00Z" },
+];
+
+// mockApi answers the management API. With requireToken it answers 401 until a
+// request carries a bearer token.
+async function mockApi(page, { requireToken = false } = {}) {
+  let defaultInstance = "";
+  await page.route("**/api/**", async (route) => {
+    const r = route.request(),
+      u = new URL(r.url());
+    if (requireToken && !r.headers().authorization)
+      return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+    let data = {},
+      status = 200;
+    if (u.pathname === "/api/instances") data = { instances };
+    else if (u.pathname === "/api/tokens" && r.method() === "POST") {
+      status = 201;
+      data = { ...tokens[0], id: "t3", name: r.postDataJSON().name, token: secret };
+    } else if (u.pathname === "/api/tokens") data = { tokens };
+    else if (u.pathname === "/api/settings/default")
+      defaultInstance = r.postDataJSON().instance;
+    else if (u.pathname === "/api/settings")
+      data = { default_instance: defaultInstance };
+    else if (u.pathname === "/api/instances/app/test") data = { ok: true };
+    else if (u.pathname === "/api/instances/down/test")
+      data = { ok: false, error: refused };
+    else if (u.pathname === "/api/instances/app/objects")
+      data = {
+        objects: [
+          { name: "users", type: "table" },
+          { name: "active_users", type: "view" },
+        ],
+        next_cursor: "more",
+      };
+    await route.fulfill({ status, json: data });
+  });
+}
+
+const tooltip = (page, name) =>
+  page.locator(".ant-tooltip").filter({ hasText: new RegExp(`^${name}$`) });
+
+// expectIconButton checks one icon button: it has the name, shows no words,
+// holds one icon, and its name appears as a tooltip while the pointer is over
+// it. A disabled button hears no mouse, so the pointer goes to the span antd
+// puts around it, which is where a user's pointer lands too.
+async function expectIconButton(page, button, name) {
+  await expect(button, `${name}: name`).toHaveAccessibleName(name);
+  await expect(button, `${name}: no words`).toHaveText("");
+  await expect(button.locator(".anticon"), `${name}: icon`).toHaveCount(1);
+  const target = (await button.isDisabled())
+    ? button.locator("xpath=..")
+    : button;
+  await target.hover();
+  await expect(tooltip(page, name), `${name}: tooltip`).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(tooltip(page, name), `${name}: tooltip closes`).toBeHidden();
+}
+
+// namelessButtons lists the buttons the accessibility tree shows without a
+// name. The tree is the browser's own reckoning of names, so a button named by
+// its label, aria-label or content counts as named.
+async function namelessButtons(page) {
+  const tree = await page.locator("body").ariaSnapshot();
+  return tree
+    .split("\n")
+    .filter((line) => /^\s*- button(\s+\[[^\]]+\])*:?\s*$/.test(line));
+}
+
+// dialogOpen waits until the open dialog has settled. It grows into place
+// under the pointer, and antd moves the focus into it only when it is done;
+// a button hovered sooner has moved away by the time the tooltip would show.
+async function dialogOpen(page) {
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(":focus")).toHaveCount(1);
+  return dialog;
+}
+
+// closeDialog dismisses the open dialog with its Close button. Escape would do
+// it too, but antd only moves the focus into a dialog when it has finished
+// opening, and Escape is heard from there alone: a key pressed sooner is lost.
+async function closeDialog(page) {
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+}
+
+const open = async (page, options) => {
+  await mockApi(page, options);
+  await page.goto(process.env.BASE_URL);
+};
+
+test("the actions of an instance are icon buttons", async ({ page }) => {
+  await open(page);
+  const row = page.getByTestId("instance-row-app");
+  await expect(row).toBeVisible();
+  for (const [id, name] of [
+    ["instance-test", "Test connection"],
+    ["instance-default", "Set default"],
+    ["instance-browse", "Browse schema"],
+    ["instance-edit", "Edit"],
+    ["instance-delete", "Delete"],
+  ])
+    await expectIconButton(page, row.getByTestId(id), name);
+});
+
+test("a keyboard user gets the tooltip too", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("nav-instances")).toBeFocused();
+  await expect(tooltip(page, "Instances")).toBeVisible();
+});
+
+test("the header is icons and marks the current page", async ({ page }) => {
+  await open(page);
+  const instancesNav = page.getByTestId("nav-instances"),
+    tokensNav = page.getByTestId("nav-tokens");
+  await expectIconButton(page, instancesNav, "Instances");
+  await expectIconButton(page, tokensNav, "Access tokens");
+  await expectIconButton(page, page.getByTestId("admin-sign-out"), "Sign out");
+  await expect(instancesNav).toHaveAttribute("aria-current", "page");
+  await expect(tokensNav).not.toHaveAttribute("aria-current", "page");
+  await tokensNav.click();
+  await expect(tokensNav).toHaveAttribute("aria-current", "page");
+  await expect(instancesNav).not.toHaveAttribute("aria-current", "page");
+  // The heading keeps its words, and its icon adds none to its name.
+  await expect(page.getByRole("heading", { name: "Access tokens" })).toBeVisible();
+});
+
+test("connection state is an icon that says what it means", async ({ page }) => {
+  await open(page);
+  const row = (id) => page.getByTestId("instance-row-" + id);
+  const mark = (id) => row(id).getByTestId("instance-status");
+  await expect(mark("app")).toHaveAccessibleName("Not tested");
+  await expect(mark("ext")).toHaveAccessibleName("Available");
+  // A failure is read on the page, not found by hovering.
+  await expect(mark("down")).toContainText("Unavailable");
+  await row("app").getByTestId("instance-test").click();
+  await expect(mark("app")).toHaveAttribute("data-status", "success");
+  await expect(mark("app")).toHaveAccessibleName("Connected");
+  await row("down").getByTestId("instance-test").click();
+  await expect(mark("down")).toContainText(refused);
+});
+
+test("a filled star marks the default instance", async ({ page }) => {
+  await open(page);
+  const row = (id) => page.getByTestId("instance-row-" + id);
+  const star = (id) => row(id).getByTestId("instance-default");
+  const state = (id) => row(id).getByTestId("instance-default-state");
+  await expect(state("app")).toHaveAttribute("data-default", "false");
+  await expect(star("app")).toHaveAccessibleName("Set default");
+  await expect(star("app").locator(".icon-default")).toHaveCount(0);
+  await star("app").click();
+  await expect(state("app")).toHaveAttribute("data-default", "true");
+  await expect(star("app")).toHaveAccessibleName("Default instance");
+  await expect(star("app").locator(".icon-default")).toHaveCount(1);
+  await expect(state("ext")).toHaveAttribute("data-default", "false");
+});
+
+test("an instance set up outside the UI cannot be edited or deleted", async ({
+  page,
+}) => {
+  await open(page);
+  const row = page.getByTestId("instance-row-ext");
+  for (const [id, name] of [
+    ["instance-edit", "Edit"],
+    ["instance-delete", "Delete"],
+  ]) {
+    const button = row.getByTestId(id);
+    await expect(button).toBeDisabled();
+    await expectIconButton(page, button, name);
+  }
+});
+
+test("the schema listing marks each object and pages with an icon", async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByTestId("instance-row-app").getByTestId("instance-browse").click();
+  await expect(page.getByTestId("table-row-users")).toContainText("users");
+  await expect(page.getByTestId("table-row-active_users")).toContainText("active_users");
+  await expectIconButton(page, page.getByTestId("table-next"), "Next page");
+});
+
+test("token rows keep their words and get icon buttons", async ({ page }) => {
+  await open(page);
+  await page.getByTestId("nav-tokens").click();
+  await expectIconButton(page, page.getByTestId("token-add"), "Create token");
+  const reader = page.getByTestId("token-row-reader"),
+    writer = page.getByTestId("token-row-writer");
+  await expect(reader).toContainText("Read only");
+  await expect(writer).toContainText("Allow writes");
+  await expect(reader.getByTestId("token-scope")).toHaveText("All instances");
+  await expect(writer.getByTestId("token-scope")).toHaveText("app");
+  await expectIconButton(page, reader.getByTestId("token-revoke"), "Revoke");
+});
+
+test("the dialogs submit with icons and keep their explanations", async ({
+  page,
+}) => {
+  await open(page);
+  const dialog = page.getByRole("dialog");
+  await page.getByTestId("instance-add").click();
+  await dialogOpen(page);
+  await expectIconButton(page, page.getByTestId("instance-save"), "Save");
+  await closeDialog(page);
+
+  await page.getByTestId("instance-row-app").getByTestId("instance-delete").click();
+  await dialogOpen(page);
+  await expect(dialog).toContainText("Delete or revoke this item?");
+  await expect(dialog).toContainText("This removes the selected item.");
+  await expectIconButton(page, page.getByTestId("confirm-delete"), "Confirm");
+  await closeDialog(page);
+
+  await page.getByTestId("nav-tokens").click();
+  await page.getByTestId("token-add").click();
+  await dialogOpen(page);
+  await page.getByTestId("token-name").fill("agent");
+  await expectIconButton(page, page.getByTestId("token-save"), "Save");
+  await page.getByTestId("token-save").click();
+  await expect(page.getByTestId("token-secret")).toHaveText(secret);
+  await expect(page.getByText("Copy now. This token is shown only once.")).toBeVisible();
+});
+
+test("signing in submits with an icon", async ({ page }) => {
+  await open(page, { requireToken: true });
+  const dialog = page.getByRole("dialog");
+  await dialogOpen(page);
+  await expect(dialog).toContainText("The management UI needs the admin token");
+  await page.getByTestId("admin-token-input").fill("admin-token-for-the-test");
+  await expectIconButton(page, page.getByTestId("admin-token-submit"), "Sign in");
+  await page.getByTestId("admin-token-submit").click();
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+
+  // Dismissing the prompt leaves a banner with a way back.
+  await page.getByTestId("admin-sign-out").click();
+  await expect(dialog).toBeVisible();
+  await closeDialog(page);
+  await expectIconButton(page, page.getByTestId("admin-sign-in"), "Sign in");
+});
+
+test("no button on any page or dialog is without a name", async ({ page }) => {
+  await open(page);
+  const check = async (where) =>
+    expect(await namelessButtons(page), where).toEqual([]);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  await check("instances");
+  await page.getByTestId("instance-row-app").getByTestId("instance-browse").click();
+  await expect(page.getByTestId("table-row-users")).toBeVisible();
+  await check("schema listing");
+  await page.getByTestId("instance-add").click();
+  await expect(page.getByTestId("instance-id")).toBeVisible();
+  await check("add instance");
+  await closeDialog(page);
+  await page.getByTestId("nav-tokens").click();
+  await expect(page.getByTestId("token-row-reader")).toBeVisible();
+  await check("tokens");
+  await page.getByTestId("token-add").click();
+  await expect(page.getByTestId("token-name")).toBeVisible();
+  await check("create token");
+  await page.getByTestId("token-name").fill("agent");
+  await page.getByTestId("token-save").click();
+  await expect(page.getByTestId("token-secret")).toBeVisible();
+  await check("new token and its addresses");
+});
