@@ -142,7 +142,9 @@ test("the header is icons and marks the current page", async ({ page }) => {
   await expect(tokensNav).toHaveAttribute("aria-current", "page");
   await expect(instancesNav).not.toHaveAttribute("aria-current", "page");
   // The heading keeps its words, and its icon adds none to its name.
-  await expect(page.getByRole("heading", { name: "Access tokens" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Access tokens", exact: true }),
+  ).toBeVisible();
 });
 
 test("connection state is an icon that says what it means", async ({ page }) => {
