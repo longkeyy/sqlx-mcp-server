@@ -117,3 +117,18 @@ h2 > .anticon:first-child {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+.admin-field label {
+  margin-bottom: 4px;
+}
+.admin-hint,
+.admin-problem {
+  margin: 4px 0 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.admin-hint {
+  color: #595959;
+}
+.admin-problem {
+  color: #cf1322;
+}

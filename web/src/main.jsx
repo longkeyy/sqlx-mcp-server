@@ -1,3 +1,4 @@
+import { ChangePasswordDialog, SignInDialog } from "./AdminDialogs.jsx";
 import ConnectionFields from "./ConnectionFields.jsx";
 import TokenAddresses from "./TokenAddresses.jsx";
 import IconButton from "./IconButton.jsx";
@@ -12,16 +13,17 @@ import {
   IsDefaultIcon,
   NextIcon,
   ObjectIcon,
+  PasswordIcon,
   ReadOnlyIcon,
   SaveIcon,
   ScopeIcon,
-  SecretIcon,
   SignInIcon,
   SignOutIcon,
   StatusIcon,
   TestIcon,
   TokenIcon,
   WritesIcon,
+  withIcon,
 } from "./icons.jsx";
 import { statusView } from "./presentation.mjs";
 import { addressIds, scopeRequest, scopeTags } from "./tokenScope.mjs";
@@ -29,9 +31,9 @@ import {
   AuthRequired,
   SignedOut,
   createAdminApi,
-  isSendableToken,
   storageTokenStore,
 } from "./adminApi.mjs";
+import { createSignIn, loadStatus } from "./adminSession.mjs";
 import {
   newInstance,
   buildDSN,
@@ -56,8 +58,9 @@ import {
 } from "antd";
 import "antd/dist/reset.css";
 import "./style.css";
-// The admin token stays in this browser until sign-out. Reading localStorage
-// can throw when site data is blocked; the store then keeps it in memory.
+// The session that signing in gave stays in this browser until sign-out;
+// the password itself is never kept. Reading localStorage can throw when site
+// data is blocked; the store then keeps the session in memory.
 let browserStorage;
 try {
   browserStorage = window.localStorage;
@@ -65,6 +68,7 @@ try {
   browserStorage = undefined;
 }
 const tokenStore = storageTokenStore(browserStorage);
+const browserFetch = (url, init) => window.fetch(url, init);
 // InstanceStatus shows whether an instance could be reached as an icon, whose
 // name opens on hover. A failure also says why beside its icon: the reason
 // has to be readable at once, not found by hovering. data-status is "success"
@@ -89,30 +93,43 @@ function InstanceStatus({ instance, tested }) {
     </Tooltip>
   );
 }
-// withIcon puts an icon before a title; the icon is decoration, so the title's
-// name is still its words.
-const withIcon = (icon, text) => (
-  <>
-    {icon} {text}
-  </>
-);
 function App() {
-  // login holds the open token prompt: why it is shown and how to answer it.
+  // login holds the open sign-in prompt: why it is shown and how to answer it.
+  // admin is what the server says about its admin password, once this page is
+  // signed in; changing is the dialog that changes it, and changed the notice
+  // that it was.
   const [login, setLogin] = S(null),
-    [adminToken, setAdminToken] = S(""),
-    [authNeeded, setAuthNeeded] = S(false);
+    [authNeeded, setAuthNeeded] = S(false),
+    [admin, setAdmin] = S(null),
+    [changing, setChanging] = S(false),
+    [changed, setChanged] = S(false);
   const client = useRef(null),
-    tokenInput = useRef(null);
+    signIn = useRef(null),
+    adminTurn = useRef(0);
   client.current ??= createAdminApi({
-    fetch: (url, init) => window.fetch(url, init),
+    fetch: browserFetch,
     store: tokenStore,
     login: (reason) => new Promise((resolve) => setLogin({ reason, resolve })),
   });
-  const { api, request, signOut: forgetToken } = client.current;
+  signIn.current ??= createSignIn({ fetch: browserFetch });
+  const {
+    api,
+    request,
+    signOut: forgetToken,
+    changePassword,
+  } = client.current;
+  // answerLogin ends the prompt with the session that signing in gave, or with
+  // nothing when the user gave up.
   function answerLogin(token) {
     login?.resolve(token);
     setLogin(null);
-    setAdminToken("");
+  }
+  // refreshAdmin asks the server about its admin password. Only the latest
+  // answer counts, and none after a sign-out.
+  async function refreshAdmin() {
+    const turn = ++adminTurn.current;
+    const status = await loadStatus(browserFetch);
+    if (adminTurn.current === turn) setAdmin(status);
   }
   const savingRef = useRef(false);
   const [saving, savingState] = S(false);
@@ -141,10 +158,14 @@ function App() {
       setAuthNeeded(e instanceof AuthRequired);
     }
   }
-  // signOut forgets the token and everything loaded with it. Replies to
+  // signOut forgets the session and everything loaded with it. Replies to
   // requests still in flight are dropped, so nothing comes back on screen.
   function signOut() {
     forgetToken();
+    adminTurn.current++;
+    setAdmin(null);
+    setChanging(false);
+    setChanged(false);
     I([]);
     T([]);
     D("");
@@ -154,7 +175,7 @@ function App() {
     C("");
     CL(null);
     Q(null);
-    run(load);
+    run(start);
   }
   async function load() {
     const [a, b, c] = await Promise.all([
@@ -166,6 +187,12 @@ function App() {
     T(b.tokens || []);
     D(c.default_instance || "");
   }
+  // start loads what the page shows once it is signed in: the lists, and what
+  // the server says about its password, which decides whether it can be changed.
+  async function start() {
+    await load();
+    await refreshAdmin();
+  }
   useEffect(() => {
     const back = () => {
       V(location.pathname === "/tokens" ? "tokens" : "instances");
@@ -176,7 +203,7 @@ function App() {
       X(null);
     };
     window.addEventListener("popstate", back);
-    run(load);
+    run(start);
     return () => window.removeEventListener("popstate", back);
   }, []);
   function nav(v) {
@@ -186,10 +213,6 @@ function App() {
     Q(null);
     history.pushState({}, "", "/" + v);
   }
-  // The token typed in the prompt; browsers can only send visible ASCII in
-  // a header.
-  const typedToken = adminToken.trim(),
-    typedUnsendable = typedToken !== "" && !isSendableToken(typedToken);
   async function listing(id, cur = "", group = "") {
     const p = new URLSearchParams({ page_size: "1000" });
     if (cur) p.set("cursor", cur);
@@ -226,6 +249,17 @@ function App() {
             aria-current={view === "tokens" ? "page" : undefined}
             onClick={() => nav("tokens")}
           />
+          {admin?.ok && admin.password && (
+            <IconButton
+              data-testid="admin-change-password"
+              label="Change password"
+              icon={<PasswordIcon />}
+              onClick={() => {
+                setChanged(false);
+                setChanging(true);
+              }}
+            />
+          )}
           <IconButton
             data-testid="admin-sign-out"
             label="Sign out"
@@ -246,12 +280,22 @@ function App() {
                 data-testid="admin-sign-in"
                 label="Sign in"
                 icon={<SignInIcon />}
-                onClick={() => run(load)}
+                onClick={() => run(start)}
               />
             )
           }
           closable
           onClose={() => E("")}
+        />
+      )}
+      {changed && (
+        <Alert
+          type="success"
+          showIcon
+          data-testid="admin-password-changed"
+          message="Password changed. Every other session was signed out."
+          closable
+          onClose={() => setChanged(false)}
         />
       )}
       {view === "instances" ? (
@@ -664,66 +708,22 @@ function App() {
           </p>
         )}
       </Modal>
-      <Modal
-        open={!!login}
-        title={withIcon(<SecretIcon />, "Enter the admin token")}
+      <ChangePasswordDialog
+        open={changing}
+        changePassword={changePassword}
+        onChanged={() => {
+          setChanging(false);
+          setChanged(true);
+          refreshAdmin();
+        }}
+        onClose={() => setChanging(false)}
+      />
+      <SignInDialog
+        prompt={login}
+        flow={signIn.current}
+        onSignedIn={answerLogin}
         onCancel={() => answerLogin(null)}
-        // The dialog takes focus when it opens; hand it to the token field so
-        // the user can type, or press Escape, right away.
-        afterOpenChange={(open) => open && tokenInput.current?.focus()}
-        footer={null}
-        destroyOnHidden
-      >
-        {login?.reason === "invalid" && (
-          <Alert
-            type="error"
-            showIcon
-            data-testid="admin-token-rejected"
-            message="That admin token was not accepted."
-          />
-        )}
-        <p>
-          The management UI needs the admin token. Unless ADMIN_TOKEN is set,
-          the server keeps it in the file <code>admin-token</code> in its data
-          directory (<code>./data/admin-token</code> by default).
-        </p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (typedToken && !typedUnsendable) answerLogin(adminToken);
-          }}
-        >
-          <label>
-            Admin token
-            <Input.Password
-              ref={tokenInput}
-              aria-label="Admin token"
-              prefix={<SecretIcon />}
-              autoComplete="current-password"
-              data-testid="admin-token-input"
-              value={adminToken}
-              onChange={(e) => setAdminToken(e.target.value)}
-            />
-          </label>
-          {typedUnsendable && (
-            <Alert
-              type="warning"
-              showIcon
-              data-testid="admin-token-unsendable"
-              message="Admin tokens use only visible ASCII characters, without spaces. Check the value for stray characters."
-            />
-          )}
-          <p>This browser keeps the token until you sign out.</p>
-          <IconButton
-            type="primary"
-            htmlType="submit"
-            disabled={!typedToken || typedUnsendable}
-            data-testid="admin-token-submit"
-            label="Sign in"
-            icon={<SignInIcon />}
-          />
-        </form>
-      </Modal>
+      />
     </main>
   );
 }

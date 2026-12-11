@@ -30,6 +30,7 @@ import {
   MinusCircleOutlined,
   NumberOutlined,
   PlusOutlined,
+  ReloadOutlined,
   RightOutlined,
   SaveOutlined,
   SettingOutlined,
@@ -49,6 +50,14 @@ function decorative(Icon, className) {
   };
 }
 
+// withIcon puts an icon before a title; the icon is decoration, so the title's
+// name is still its words.
+export const withIcon = (icon, text) => (
+  <>
+    {icon} {text}
+  </>
+);
+
 // The name of the product, and the pages with what they list.
 export const BrandIcon = decorative(ConsoleSqlOutlined);
 export const InstanceIcon = decorative(DatabaseOutlined);
@@ -66,6 +75,7 @@ export const DeleteIcon = decorative(DeleteOutlined);
 export const NextIcon = decorative(RightOutlined);
 export const MoreIcon = decorative(DownOutlined);
 export const SettingsIcon = decorative(SettingOutlined);
+export const RetryIcon = decorative(ReloadOutlined);
 export const DefaultIcon = decorative(StarOutlined);
 export const IsDefaultIcon = decorative(StarFilled, "icon-default");
 
@@ -109,7 +119,8 @@ export function ScopeIcon({ kind }) {
   return <InstanceIcon />;
 }
 
-// The fields of a connection, as input prefixes.
+// The fields of a connection, as input prefixes. PasswordIcon is also the
+// admin password of the UI itself: the same meaning, the same icon.
 export const HostIcon = decorative(CloudServerOutlined);
 export const PortIcon = decorative(NumberOutlined);
 export const UserIcon = decorative(UserOutlined);
@@ -121,6 +132,3 @@ export const AddressIcon = decorative(LinkOutlined);
 // How a SQLite database is kept.
 export const MemoryIcon = decorative(ThunderboltOutlined);
 export const FileIcon = decorative(FileOutlined);
-
-// What a token needs to sign in.
-export const SecretIcon = decorative(KeyOutlined);

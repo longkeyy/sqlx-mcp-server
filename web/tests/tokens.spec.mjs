@@ -59,13 +59,13 @@ async function mockApi(page, { instances, tokens = [] }) {
   return created;
 }
 
-// adminToken returns the server's admin token: ADMIN_TOKEN, or the content
-// of <data-dir>/admin-token.
+// adminToken returns the ADMIN_TOKEN the server was started with. The page
+// keeps it as its session, and so does a request that sends it as a bearer.
 function adminToken() {
   const token = process.env.ADMIN_TOKEN;
   if (!token)
     throw new Error(
-      "Set ADMIN_TOKEN to the server's admin token (ADMIN_TOKEN, or <data-dir>/admin-token).",
+      "Set ADMIN_TOKEN to the ADMIN_TOKEN the server was started with.",
     );
   return token;
 }

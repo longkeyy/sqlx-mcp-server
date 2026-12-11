@@ -8,6 +8,9 @@ import { test, expect } from "@playwright/test";
 
 const refused = "dial tcp 10.0.0.9:3306: connection refused";
 const secret = "sqlmcp_" + "0a".repeat(32);
+// What signing in gives: a session, as the server issues them.
+const session = "sqlsess_" + "ab".repeat(32);
+const adminPassword = "correct horse battery";
 const instances = [
   { id: "app", name: "App", memo: "primary", source: "managed", status: "unknown" },
   { id: "ext", name: "External", memo: "", source: "external", status: "available" },
@@ -19,13 +22,22 @@ const tokens = [
 ];
 
 // mockApi answers the management API. With requireToken it answers 401 until a
-// request carries a bearer token.
+// request carries the session that signing in gives.
 async function mockApi(page, { requireToken = false } = {}) {
   let defaultInstance = "";
   await page.route("**/api/**", async (route) => {
     const r = route.request(),
       u = new URL(r.url());
-    if (requireToken && !r.headers().authorization)
+    // Signing in needs no session: the page asks how, then does it.
+    if (u.pathname === "/api/admin/status")
+      return route.fulfill({ json: { state: "ready", password: true } });
+    if (u.pathname === "/api/admin/login")
+      return r.postDataJSON().password === adminPassword
+        ? route.fulfill({
+            json: { token: session, expires_at: "2099-01-01T00:00:00Z" },
+          })
+        : route.fulfill({ status: 401, json: { error: "incorrect password" } });
+    if (requireToken && r.headers().authorization !== "Bearer " + session)
       return route.fulfill({ status: 401, json: { error: "unauthorized" } });
     let data = {},
       status = 200;
@@ -154,6 +166,11 @@ test("the header is icons and marks the current page", async ({ page }) => {
     tokensNav = page.getByTestId("nav-tokens");
   await expectIconButton(page, instancesNav, "Instances");
   await expectIconButton(page, tokensNav, "Access tokens");
+  await expectIconButton(
+    page,
+    page.getByTestId("admin-change-password"),
+    "Change password",
+  );
   await expectIconButton(page, page.getByTestId("admin-sign-out"), "Sign out");
   await expect(instancesNav).toHaveAttribute("aria-current", "page");
   await expect(tokensNav).not.toHaveAttribute("aria-current", "page");
@@ -265,11 +282,11 @@ test("signing in submits with an icon", async ({ page }) => {
   await open(page, { requireToken: true });
   const dialog = page.getByRole("dialog");
   await dialogOpen(page);
-  await expect(dialog).toContainText("The management UI needs the admin token");
+  await expect(dialog).toContainText("Sign in");
   // The field is named by its label alone, not also by the eye icon that
   // shows or hides what is typed.
-  await expect(page.getByTestId("admin-token-input")).toHaveAccessibleName("Admin token");
-  await page.getByTestId("admin-token-input").fill("admin-token-for-the-test");
+  await expect(page.getByTestId("admin-token-input")).toHaveAccessibleName("Password");
+  await page.getByTestId("admin-token-input").fill(adminPassword);
   await expectIconButton(page, page.getByTestId("admin-token-submit"), "Sign in");
   await page.getByTestId("admin-token-submit").click();
   await expect(page.getByTestId("instance-row-app")).toBeVisible();
@@ -304,6 +321,11 @@ test("no button on any page or dialog is without a name", async ({ page }) => {
   await page.getByTestId("token-save").click();
   await expect(page.getByTestId("token-secret")).toBeVisible();
   await check("new token and its addresses");
+  // Saving closed the form; its mask is gone before the header can be used.
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await page.getByTestId("admin-change-password").click();
+  await expect(page.getByTestId("admin-change-current")).toBeVisible();
+  await check("change password");
 });
 
 // iconsIn counts the icons an element holds, apart from antd's own controls.
