@@ -368,7 +368,7 @@ the file. A file generated earlier stays, and its token works again once the
 setting is removed; delete the file to retire that token.
 
 The UI asks for the token when the API answers 401 and keeps it in the browser's
-local storage until you click **Sign out**. Other clients send it in a header; the
+local storage until you click the **Sign out** icon. Other clients send it in a header; the
 API does not accept `?token=`:
 
 ```bash

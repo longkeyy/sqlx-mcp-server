@@ -90,3 +90,30 @@ pre {
   white-space: pre-wrap;
   word-break: break-all;
 }
+h2 > .anticon:first-child {
+  margin-right: 8px;
+}
+.icon-ok {
+  color: #52c41a;
+}
+.icon-error {
+  color: #ff4d4f;
+}
+.icon-unknown {
+  color: #8c8c8c;
+}
+.icon-default {
+  color: #faad14;
+}
+.icon-writes {
+  color: #d46b08;
+}
+.ant-btn[aria-current="page"] {
+  color: #1677ff;
+  border-color: #1677ff;
+  background: #e6f4ff;
+}
+.instance-failure {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

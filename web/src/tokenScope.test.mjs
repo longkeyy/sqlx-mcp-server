@@ -47,17 +47,23 @@ test("a token for chosen instances has addresses for those alone", () => {
 
 test("the token list shows what each token reaches", () => {
   assert.deepEqual(scopeTags({ all_instances: true, instances: [] }), [
-    { label: "All instances", warning: false },
+    { kind: "all", label: "All instances", warning: false },
   ]);
   assert.deepEqual(
     scopeTags({ all_instances: false, instances: ["app", "reporting"] }),
     [
-      { label: "app", warning: false },
-      { label: "reporting", warning: false },
+      { kind: "instance", label: "app", warning: false },
+      { kind: "instance", label: "reporting", warning: false },
     ],
   );
   // Deleting the last of its instances leaves a token reaching none.
   assert.deepEqual(scopeTags({ all_instances: false, instances: [] }), [
-    { label: "No instances", warning: true },
+    { kind: "none", label: "No instances", warning: true },
   ]);
+});
+
+test("a tag's kind does not depend on its words", () => {
+  // An instance may carry any ID, even one that reads like another tag.
+  const [tag] = scopeTags({ all_instances: false, instances: ["All instances"] });
+  assert.equal(tag.kind, "instance");
 });

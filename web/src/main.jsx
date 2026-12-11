@@ -1,5 +1,29 @@
 import ConnectionFields from "./ConnectionFields.jsx";
 import TokenAddresses from "./TokenAddresses.jsx";
+import IconButton from "./IconButton.jsx";
+import {
+  AddIcon,
+  BrandIcon,
+  BrowseIcon,
+  DefaultIcon,
+  DeleteIcon,
+  EditIcon,
+  InstanceIcon,
+  IsDefaultIcon,
+  NextIcon,
+  ObjectIcon,
+  ReadOnlyIcon,
+  SaveIcon,
+  ScopeIcon,
+  SecretIcon,
+  SignInIcon,
+  SignOutIcon,
+  StatusIcon,
+  TestIcon,
+  TokenIcon,
+  WritesIcon,
+} from "./icons.jsx";
+import { statusView } from "./presentation.mjs";
 import { addressIds, scopeRequest, scopeTags } from "./tokenScope.mjs";
 import {
   AuthRequired,
@@ -28,6 +52,7 @@ import {
   Alert,
   Typography,
   Tag,
+  Tooltip,
 } from "antd";
 import "antd/dist/reset.css";
 import "./style.css";
@@ -40,6 +65,37 @@ try {
   browserStorage = undefined;
 }
 const tokenStore = storageTokenStore(browserStorage);
+// InstanceStatus shows whether an instance could be reached as an icon, whose
+// name opens on hover. A failure also says why beside its icon: the reason
+// has to be readable at once, not found by hovering. data-status is "success"
+// only for a test just run from this page that passed.
+function InstanceStatus({ instance, tested }) {
+  const { kind, label } = statusView(instance, tested);
+  const marks = {
+    "data-testid": "instance-status",
+    "data-status": tested?.ok ? "success" : "unknown",
+  };
+  if (kind === "error")
+    return (
+      <span className="instance-failure" {...marks}>
+        <StatusIcon kind={kind} /> {label}
+      </span>
+    );
+  return (
+    <Tooltip title={label}>
+      <span role="img" aria-label={label} {...marks}>
+        <StatusIcon kind={kind} />
+      </span>
+    </Tooltip>
+  );
+}
+// withIcon puts an icon before a title; the icon is decoration, so the title's
+// name is still its words.
+const withIcon = (icon, text) => (
+  <>
+    {icon} {text}
+  </>
+);
 function App() {
   // login holds the open token prompt: why it is shown and how to answer it.
   const [login, setLogin] = S(null),
@@ -150,19 +206,32 @@ function App() {
     <main>
       <header>
         <div>
-          <Typography.Title level={2}>SQLX</Typography.Title>
+          <Typography.Title level={2}>
+            {withIcon(<BrandIcon />, "SQLX")}
+          </Typography.Title>
           <p>Connections and schema</p>
         </div>
         <Space>
-          <Button data-testid="nav-instances" onClick={() => nav("instances")}>
-            Instances
-          </Button>
-          <Button data-testid="nav-tokens" onClick={() => nav("tokens")}>
-            Access tokens
-          </Button>
-          <Button data-testid="admin-sign-out" onClick={signOut}>
-            Sign out
-          </Button>
+          <IconButton
+            data-testid="nav-instances"
+            label="Instances"
+            icon={<InstanceIcon />}
+            aria-current={view === "instances" ? "page" : undefined}
+            onClick={() => nav("instances")}
+          />
+          <IconButton
+            data-testid="nav-tokens"
+            label="Access tokens"
+            icon={<TokenIcon />}
+            aria-current={view === "tokens" ? "page" : undefined}
+            onClick={() => nav("tokens")}
+          />
+          <IconButton
+            data-testid="admin-sign-out"
+            label="Sign out"
+            icon={<SignOutIcon />}
+            onClick={signOut}
+          />
         </Space>
       </header>
       {error && (
@@ -172,13 +241,13 @@ function App() {
           message={error}
           action={
             authNeeded && (
-              <Button
+              <IconButton
                 size="small"
                 data-testid="admin-sign-in"
+                label="Sign in"
+                icon={<SignInIcon />}
                 onClick={() => run(load)}
-              >
-                Sign in
-              </Button>
+              />
             )
           }
           closable
@@ -187,14 +256,14 @@ function App() {
       )}
       {view === "instances" ? (
         <>
-          <h2>Instances</h2>
-          <Button
+          <h2>{withIcon(<InstanceIcon />, "Instances")}</h2>
+          <IconButton
             type="primary"
             data-testid="instance-add"
+            label="Add instance"
+            icon={<AddIcon />}
             onClick={() => F(newInstance())}
-          >
-            Add instance
-          </Button>
+          />
           <section>
             {instances.map((i) => (
               <Card
@@ -206,24 +275,29 @@ function App() {
                   {i.id} · {i.memo}
                 </p>
                 <Space wrap>
-                  <Tag
-                    data-testid="instance-status"
-                    data-status={status[i.id]?.ok ? "success" : "unknown"}
-                  >
-                    {status[i.id]
-                      ? status[i.id].ok
-                        ? "Connected"
-                        : status[i.id].error
-                      : i.status || "Not tested"}
-                  </Tag>
-                  <Tag
+                  <InstanceStatus instance={i} tested={status[i.id]} />
+                  <span
                     data-testid="instance-default-state"
                     data-default={String(def === i.id)}
                   >
-                    {def === i.id ? "Default" : "Not default"}
-                  </Tag>
-                  <Button
+                    <IconButton
+                      data-testid="instance-default"
+                      label={def === i.id ? "Default instance" : "Set default"}
+                      icon={def === i.id ? <IsDefaultIcon /> : <DefaultIcon />}
+                      onClick={() =>
+                        run(async () => {
+                          await api("/settings/default", "PUT", {
+                            instance: i.id,
+                          });
+                          await load();
+                        })
+                      }
+                    />
+                  </span>
+                  <IconButton
                     data-testid="instance-test"
+                    label="Test connection"
+                    icon={<TestIcon />}
                     onClick={() =>
                       run(async () => {
                         const r = await api(
@@ -233,56 +307,43 @@ function App() {
                         ST((s) => ({ ...s, [i.id]: r }));
                       })
                     }
-                  >
-                    Test connection
-                  </Button>
-                  <Button
-                    data-testid="instance-default"
-                    onClick={() =>
-                      run(async () => {
-                        await api("/settings/default", "PUT", {
-                          instance: i.id,
-                        });
-                        await load();
-                      })
-                    }
-                  >
-                    Set default
-                  </Button>
-                  <Button
+                  />
+                  <IconButton
                     data-testid="instance-browse"
+                    label="Browse schema"
+                    icon={<BrowseIcon />}
                     onClick={() => run(() => listing(i.id))}
-                  >
-                    Browse schema
-                  </Button>
-                  <Button
+                  />
+                  <IconButton
+                    data-testid="instance-edit"
+                    label="Edit"
+                    icon={<EditIcon />}
                     disabled={i.source && i.source !== "managed"}
                     onClick={() =>
                       F({ ...i, kind: "instance", edit: true, dsn: "" })
                     }
-                  >
-                    Edit
-                  </Button>
-                  <Button
+                  />
+                  <IconButton
                     danger
                     data-testid="instance-delete"
+                    label="Delete"
+                    icon={<DeleteIcon />}
                     disabled={i.source && i.source !== "managed"}
                     onClick={() =>
                       X({ path: "/instances/" + i.id, instance: true })
                     }
-                  >
-                    Delete
-                  </Button>
+                  />
                 </Space>
               </Card>
             ))}
           </section>
           {browse && (
-            <Card title="Tables and views">
+            <Card title={withIcon(<BrowseIcon />, "Tables and views")}>
               {objects.map((o, n) => (
                 <Button
                   key={n}
                   data-testid={"table-row-" + o.name}
+                  icon={<ObjectIcon kind={o.kind} type={o.type} />}
                   onClick={() =>
                     run(async () => {
                       if (o.kind === "table_group")
@@ -311,13 +372,14 @@ function App() {
                 </Button>
               ))}
               {cursor && (
-                <Button
+                <IconButton
+                  data-testid="table-next"
+                  label="Next page"
+                  icon={<NextIcon />}
                   onClick={() =>
                     run(() => listing(browse.id, cursor, browse.group))
                   }
-                >
-                  Next page
-                </Button>
+                />
               )}
               {columns && (
                 <pre data-testid="table-columns">
@@ -329,11 +391,13 @@ function App() {
         </>
       ) : (
         <>
-          <h2>Access tokens</h2>
+          <h2>{withIcon(<TokenIcon />, "Access tokens")}</h2>
           <p>Database account permissions govern access.</p>
-          <Button
+          <IconButton
             data-testid="token-add"
             type="primary"
+            label="Create token"
+            icon={<AddIcon />}
             onClick={() => {
               Q(null);
               F({
@@ -344,11 +408,11 @@ function App() {
                 instances: [],
               });
             }}
-          >
-            Create token
-          </Button>
+          />
           {issued && (
             <Alert
+              type="warning"
+              showIcon
               message="Copy now. This token is shown only once."
               description={
                 <>
@@ -374,21 +438,29 @@ function App() {
                 data-testid={"token-row-" + t.name}
                 title={t.name}
               >
-                <Tag>{t.allow_execute ? "Allow writes" : "Read only"}</Tag>
+                <Tag
+                  icon={t.allow_execute ? <WritesIcon /> : <ReadOnlyIcon />}
+                >
+                  {t.allow_execute ? "Allow writes" : "Read only"}
+                </Tag>
                 <span data-testid="token-scope">
-                  {scopeTags(t).map(({ label, warning }) => (
-                    <Tag key={label} color={warning ? "warning" : "blue"}>
+                  {scopeTags(t).map(({ kind, label, warning }) => (
+                    <Tag
+                      key={label}
+                      color={warning ? "warning" : "blue"}
+                      icon={<ScopeIcon kind={kind} />}
+                    >
                       {label}
                     </Tag>
                   ))}
                 </span>
-                <Button
+                <IconButton
                   danger
                   data-testid="token-revoke"
+                  label="Revoke"
+                  icon={<DeleteIcon />}
                   onClick={() => X({ path: "/tokens/" + t.id })}
-                >
-                  Revoke
-                </Button>
+                />
               </Card>
             ))}
           </section>
@@ -398,10 +470,10 @@ function App() {
         open={!!form}
         title={
           form?.kind === "token"
-            ? "Create access token"
+            ? withIcon(<TokenIcon />, "Create access token")
             : form?.edit
-              ? "Edit instance"
-              : "Add instance"
+              ? withIcon(<EditIcon />, "Edit instance")
+              : withIcon(<AddIcon />, "Add instance")
         }
         onCancel={() => F(null)}
         footer={null}
@@ -546,7 +618,7 @@ function App() {
                 )}
               </>
             )}
-            <Button
+            <IconButton
               type="primary"
               htmlType="submit"
               loading={saving}
@@ -556,20 +628,22 @@ function App() {
                 (!form.dsn || !!form.parseError)
               }
               data-testid={form.kind + "-save"}
-            >
-              Save
-            </Button>
+              label="Save"
+              icon={<SaveIcon />}
+            />
           </form>
         )}
       </Modal>
       <Modal
         open={!!del}
-        title="Delete or revoke this item?"
+        title={withIcon(<DeleteIcon />, "Delete or revoke this item?")}
         onCancel={() => X(null)}
         footer={
-          <Button
+          <IconButton
             danger
             data-testid="confirm-delete"
+            label="Confirm"
+            icon={<DeleteIcon />}
             onClick={() =>
               run(async () => {
                 await api(del.path, "DELETE");
@@ -579,9 +653,7 @@ function App() {
                 await load();
               })
             }
-          >
-            Confirm
-          </Button>
+          />
         }
       >
         This removes the selected item.
@@ -594,7 +666,7 @@ function App() {
       </Modal>
       <Modal
         open={!!login}
-        title="Enter the admin token"
+        title={withIcon(<SecretIcon />, "Enter the admin token")}
         onCancel={() => answerLogin(null)}
         // The dialog takes focus when it opens; hand it to the token field so
         // the user can type, or press Escape, right away.
@@ -625,6 +697,8 @@ function App() {
             Admin token
             <Input.Password
               ref={tokenInput}
+              aria-label="Admin token"
+              prefix={<SecretIcon />}
               autoComplete="current-password"
               data-testid="admin-token-input"
               value={adminToken}
@@ -640,14 +714,14 @@ function App() {
             />
           )}
           <p>This browser keeps the token until you sign out.</p>
-          <Button
+          <IconButton
             type="primary"
             htmlType="submit"
             disabled={!typedToken || typedUnsendable}
             data-testid="admin-token-submit"
-          >
-            Sign in
-          </Button>
+            label="Sign in"
+            icon={<SignInIcon />}
+          />
         </form>
       </Modal>
     </main>
