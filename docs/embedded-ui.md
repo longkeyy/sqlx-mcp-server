@@ -4,7 +4,7 @@ Build with `cd web && npm ci && npm run build`, then build the Go binary. Assets
 
 The interface manages instances, connection tests, defaults, metadata browsing, token creation and revocation. DSNs are write-only and an empty edit preserves the stored connection. MCP tokens appear only after creation and are not persisted by the frontend. The admin token is different: `web/src/adminApi.mjs` sends it as a Bearer header on every `/api` call, asks for it when the API answers 401 (one prompt for all requests that fail together, then retries them), and keeps it in local storage until **Sign out**, or in memory until the page closes when storage refuses the write. A token with characters a browser cannot send in a header is refused in the prompt, with a hint. **Sign out** also drops the replies to requests still in flight, so nothing loaded with the old token comes back on screen. The token never goes into a URL. SQL execution and row previews are intentionally absent. Metadata naming groups can be expanded and pages followed.
 
-Module browser acceptance uses mocked API responses with actual embedded assets. Full application acceptance must mount the real instance, metadata and token APIs. Backend administrative origin protections remain required.
+Module browser acceptance uses mocked API responses with actual embedded assets. Full application acceptance must mount the real instance, metadata and token APIs. The admin token remains required on every `/api` call; the backend has no rule about `Origin`.
 
 ## Connection form
 

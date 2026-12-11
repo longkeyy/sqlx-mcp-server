@@ -78,35 +78,34 @@ func assertJSONError(t *testing.T, rec *httptest.ResponseRecorder, want int) {
 	}
 }
 
-func TestOriginGuardOnWrites(t *testing.T) {
+// The API sits behind the admin token, which a browser sends in the
+// Authorization header: a page on another site can neither attach it nor read
+// it. The handler therefore adds no rule about Origin, which would also refuse
+// the UI behind a TLS-terminating proxy, whose https Origin reaches a plain
+// HTTP listener.
+func TestWritesAcceptAnyOrigin(t *testing.T) {
 	m, _ := openTestManager(t)
 	dsn := sqliteFixture(t)
-	body := fmt.Sprintf(`{"id":"alpha","dsn":%q}`, dsn)
 
-	rec := request(t, m, http.MethodPost, "/api/instances", body, map[string]string{"Origin": "https://evil.example"})
-	assertJSONError(t, rec, http.StatusForbidden)
-	if items, _ := m.List(context.Background()); len(items) != 0 {
-		t.Fatal("cross-origin write was applied")
-	}
-
-	rec = request(t, m, http.MethodPost, "/api/instances", body, map[string]string{"Origin": "http://example.com"})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("same-origin create status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	rec = request(t, m, http.MethodPatch, "/api/instances/alpha", `{"name":"x"}`, map[string]string{"Origin": "https://evil.example"})
-	assertJSONError(t, rec, http.StatusForbidden)
-
-	rec = request(t, m, http.MethodPut, "/api/settings/default", `{"instance":"alpha"}`, map[string]string{"Origin": "https://evil.example"})
-	assertJSONError(t, rec, http.StatusForbidden)
-
-	rec = request(t, m, http.MethodDelete, "/api/instances/alpha", "", map[string]string{"Origin": "null"})
-	assertJSONError(t, rec, http.StatusForbidden)
-
-	// Reads are not origin-restricted.
-	rec = request(t, m, http.MethodGet, "/api/instances", "", map[string]string{"Origin": "https://other.example"})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("cross-origin read status=%d", rec.Code)
+	for i, origin := range []string{"https://evil.example", "https://example.com", "http://example.com", "null", "not a url", ""} {
+		id := fmt.Sprintf("db%d", i)
+		headers := map[string]string{"Origin": origin}
+		steps := []struct {
+			method, path, body string
+			want               int
+		}{
+			{http.MethodPost, "/api/instances", fmt.Sprintf(`{"id":%q,"dsn":%q}`, id, dsn), http.StatusCreated},
+			{http.MethodPatch, "/api/instances/" + id, `{"name":"x"}`, http.StatusOK},
+			{http.MethodPost, "/api/connection/test", fmt.Sprintf(`{"dsn":%q}`, dsn), http.StatusOK},
+			{http.MethodPut, "/api/settings/default", fmt.Sprintf(`{"instance":%q}`, id), http.StatusOK},
+			{http.MethodDelete, "/api/instances/" + id, "", http.StatusNoContent},
+		}
+		for _, step := range steps {
+			rec := request(t, m, step.method, step.path, step.body, headers)
+			if rec.Code != step.want {
+				t.Fatalf("Origin %q: %s %s status=%d, want %d: %s", origin, step.method, step.path, rec.Code, step.want, rec.Body.String())
+			}
+		}
 	}
 }
 

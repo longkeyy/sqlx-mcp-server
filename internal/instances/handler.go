@@ -83,6 +83,10 @@ func (e httpError) Error() string { return e.message }
 // Handler returns the administration API for this manager. It can be mounted
 // directly (http.Handle("/api/instances", m.Handler())) or nested under a
 // larger mux; all routes are absolute and start with /api.
+//
+// The API has no login and no rule about Origin: serve mounts it behind the
+// admin token (internal/adminauth), which only the Authorization header can
+// carry, so a page on another site cannot call it.
 func (m *Manager) Handler() http.Handler {
 	return http.HandlerFunc(m.serveHTTP)
 }
@@ -92,14 +96,6 @@ func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// keep them out of caches and stop content sniffing.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-
-	// Browsers send Origin on cross-site writes. Only same-origin writes are
-	// honoured; requests without an Origin (CLI, curl) are allowed, since serve
-	// mounts this API behind the admin token check.
-	if isWriteMethod(r.Method) && !originAllowed(r) {
-		m.writeError(w, r, httpError{status: http.StatusForbidden, message: "cross-origin request denied"})
-		return
-	}
 
 	route, id, found := parseRoute(r.URL.Path)
 	if !found {
@@ -207,35 +203,6 @@ func parseRoute(path string) (route, id string, ok bool) {
 		return "", "", false
 	}
 	return "item", rest, true
-}
-
-func isWriteMethod(method string) bool {
-	switch method {
-	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
-		return true
-	default:
-		return false
-	}
-}
-
-// originAllowed reports whether a write request comes from the admin origin.
-func originAllowed(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
-	}
-	if strings.EqualFold(origin, "null") {
-		return false
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return strings.EqualFold(u.Scheme, scheme) && strings.EqualFold(u.Host, r.Host)
 }
 
 func (m *Manager) serveList(w http.ResponseWriter, r *http.Request) {

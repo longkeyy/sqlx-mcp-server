@@ -141,11 +141,13 @@ sqlite_master`) → close. It never mutates the user's schema or data.
 
 - HTTP responses never contain a DSN or password, including validation
   errors, test results and `last_error`.
-- Writes that carry an `Origin` header are accepted only when the origin's
-  host equals `r.Host`. `Origin: null` is rejected. Requests without an
-  `Origin` (curl, CLI, server-side clients) are allowed on the assumption
-  that the admin listener is on a trusted network. A reverse proxy must
-  preserve the public `Host` header for this check to be meaningful.
+- The module has no rule about `Origin`. `cmd/sql-mcp` serves the API behind
+  the admin token (`internal/adminauth`), which only the `Authorization`
+  header can carry, so a page on another site cannot call it. The first
+  version refused a write whose `Origin` differed from `r.Host`; once the
+  token existed that rule protected nothing more, and it refused the UI
+  behind a TLS-terminating proxy (an `https` Origin against a plain-HTTP
+  upstream).
 - There is no authentication in this module. Do not expose the admin API to
   untrusted networks; put it behind the product's auth layer.
 - Store files are `0600`, the data directory `0700`. Secrets live inside the

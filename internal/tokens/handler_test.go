@@ -212,61 +212,60 @@ func TestHandlerValidation(t *testing.T) {
 	}
 }
 
-func TestHandlerRejectsCrossOriginWrites(t *testing.T) {
+// serve mounts the API behind the admin token, which a browser sends in the
+// Authorization header: a page on another site can neither attach it nor read
+// it. The handler therefore adds no rule about Origin or Sec-Fetch-Site, which
+// would also refuse the UI behind a TLS-terminating proxy.
+func TestHandlerIgnoresOriginAndFetchMetadata(t *testing.T) {
 	manager, _ := openTestManager(t, "")
 	srv := httptest.NewServer(manager.Handler())
 	defer srv.Close()
 
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/tokens", strings.NewReader(`{"name":"csrf"}`))
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "https://evil.example")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatalf("do request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("cross-origin POST status = %d, want 403", resp.StatusCode)
-	}
-	if records, err := manager.list(t.Context()); err != nil || len(records) != 0 {
-		t.Fatalf("cross-origin request created a token: records=%v err=%v", records, err)
+	send := func(t *testing.T, method, path, body string, headers map[string]string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for key, value := range headers {
+			req.Header.Set(key, value)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		decoded := map[string]any{}
+		_ = json.NewDecoder(resp.Body).Decode(&decoded)
+		return resp.StatusCode, decoded
 	}
 
-	// CLI-style requests without browser headers are allowed.
-	req, err = http.NewRequest(http.MethodPost, srv.URL+"/api/tokens", strings.NewReader(`{"name":"cli"}`))
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	respCLI, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatalf("cli request: %v", err)
-	}
-	respCLI.Body.Close()
-	if respCLI.StatusCode != http.StatusCreated {
-		t.Fatalf("no-origin POST status = %d, want 201", respCLI.StatusCode)
-	}
-}
-
-func TestHandlerSafeMethodsAllowedCrossOrigin(t *testing.T) {
-	manager, _ := openTestManager(t, "")
-	srv := httptest.NewServer(manager.Handler())
-	defer srv.Close()
-
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/tokens", nil)
-	req.Header.Set("Origin", "https://evil.example")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	resp, err := srv.Client().Do(req)
-	if err != nil {
-		t.Fatalf("do request: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("cross-origin GET status = %d, want 200 (reads carry no secret)", resp.StatusCode)
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"a command-line client", nil},
+		{"another site", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}},
+		{"an opaque origin", map[string]string{"Origin": "null", "Sec-Fetch-Site": "cross-site"}},
+		{"another site of the same owner", map[string]string{"Origin": "https://tokens.example", "Sec-Fetch-Site": "same-site"}},
+		{"the same origin", map[string]string{"Origin": srv.URL, "Sec-Fetch-Site": "same-origin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, created := send(t, http.MethodPost, "/api/tokens", `{"name":"t"}`, tc.headers)
+			if status != http.StatusCreated {
+				t.Fatalf("POST status = %d, want 201", status)
+			}
+			if status, _ := send(t, http.MethodGet, "/api/tokens", "", tc.headers); status != http.StatusOK {
+				t.Fatalf("GET status = %d, want 200", status)
+			}
+			id, _ := created["id"].(string)
+			if status, _ := send(t, http.MethodDelete, "/api/tokens/"+id, "", tc.headers); status != http.StatusNoContent {
+				t.Fatalf("DELETE status = %d, want 204", status)
+			}
+		})
 	}
 }
 
