@@ -71,9 +71,9 @@ export const IsDefaultIcon = decorative(StarFilled, "icon-default");
 
 // Connection state: the shape differs as well as the color, so no one has to
 // tell green from red.
-export const OkIcon = decorative(CheckCircleFilled, "icon-ok");
-export const ErrorIcon = decorative(CloseCircleFilled, "icon-error");
-export const UnknownIcon = decorative(MinusCircleOutlined, "icon-unknown");
+const OkIcon = decorative(CheckCircleFilled, "icon-ok");
+const ErrorIcon = decorative(CloseCircleFilled, "icon-error");
+const UnknownIcon = decorative(MinusCircleOutlined, "icon-unknown");
 const statusIcons = { ok: OkIcon, error: ErrorIcon, unknown: UnknownIcon };
 
 // StatusIcon is the icon for a kind from statusView.
@@ -83,9 +83,9 @@ export function StatusIcon({ kind }) {
 }
 
 // What a listed object is.
-export const TableIcon = decorative(TableOutlined);
-export const ViewIcon = decorative(EyeOutlined);
-export const GroupIcon = decorative(ApartmentOutlined);
+const TableIcon = decorative(TableOutlined);
+const ViewIcon = decorative(EyeOutlined);
+const GroupIcon = decorative(ApartmentOutlined);
 
 // ObjectIcon is the icon for an entry of the schema listing: a group of
 // tables that look like shards, a view, or a table.
@@ -99,7 +99,7 @@ export function ObjectIcon({ kind, type }) {
 export const ReadOnlyIcon = decorative(EyeOutlined);
 export const WritesIcon = decorative(EditOutlined, "icon-writes");
 export const AllInstancesIcon = decorative(GlobalOutlined);
-export const NoInstancesIcon = decorative(WarningOutlined);
+const NoInstancesIcon = decorative(WarningOutlined);
 export const ConfigIcon = decorative(CodeOutlined);
 
 // ScopeIcon is the icon for a tag from scopeTags: every instance, none, or one.
