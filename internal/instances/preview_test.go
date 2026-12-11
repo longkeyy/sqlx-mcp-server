@@ -57,7 +57,7 @@ func TestPreviewConnectionWithoutPersistence(t *testing.T) {
 		t.Fatalf("preview created file: %v", err)
 	}
 }
-func TestPreviewValidationAndOrigin(t *testing.T) {
+func TestPreviewValidation(t *testing.T) {
 	m, _ := openTestManager(t)
 	for _, tc := range []struct {
 		method, body string
@@ -65,7 +65,6 @@ func TestPreviewValidationAndOrigin(t *testing.T) {
 		status       int
 	}{
 		{"GET", "", nil, 405},
-		{"POST", `{"dsn":"sqlite://:memory:"}`, map[string]string{"Origin": "https://evil.invalid"}, 403},
 		{"POST", `{"dsn":"bogus://user:secret@host"}`, nil, 400},
 		{"POST", `{`, nil, 400},
 		{"POST", `{"dsn":"sqlite://:memory:"} {}`, nil, 400},

@@ -31,20 +31,12 @@ const (
 // it reaches only those; they must exist. If one of them is deleted or
 // created again while the token is created, POST answers 409 and stores
 // nothing. The plaintext token appears only in the POST response. Errors are
-// JSON objects {"error":"..."}. Unsafe requests from cross-origin browsers are
-// rejected with 403; direct clients without Origin/Sec-Fetch-Site are allowed.
-// The API has no login of its own: serve mounts it behind the admin token
-// check (internal/adminauth).
+// JSON objects {"error":"..."}. The API has no login of its own and no rule
+// about Origin: serve mounts it behind the admin token check
+// (internal/adminauth), which only the Authorization header can satisfy, so a
+// page on another site cannot call it.
 func (m *Manager) Handler() http.Handler {
 	return m.handler
-}
-
-func (m *Manager) newHandler() http.Handler {
-	protection := http.NewCrossOriginProtection()
-	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSONError(w, http.StatusForbidden, "cross-origin request denied")
-	}))
-	return protection.Handler(http.HandlerFunc(m.serveAPI))
 }
 
 func (m *Manager) serveAPI(w http.ResponseWriter, r *http.Request) {

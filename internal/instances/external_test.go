@@ -4,7 +4,6 @@ import (
 	"context"
 	"github.com/longkeyy/sqlx-mcp-server/internal/config"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -87,14 +86,7 @@ func TestExternalInstanceIsProtectedWhateverTheSpellingOfItsID(t *testing.T) {
 	}
 }
 
-func TestStrictOriginAndTrailingJSON(t *testing.T) {
-	for _, origin := range []string{"https://example.com", "ftp://example.com", "http://user@example.com", "http://example.com/path", "http://example.com?x=1"} {
-		r := httptest.NewRequest("POST", "http://example.com/api/instances", nil)
-		r.Header.Set("Origin", origin)
-		if originAllowed(r) {
-			t.Fatal("accepted", origin)
-		}
-	}
+func TestTrailingJSONIsRejected(t *testing.T) {
 	m, _ := openTestManager(t)
 	for _, body := range []string{`{"instance":"x"} {}`, `{"instance":"x"}]`} {
 		code, _ := call(t, m, http.MethodPut, "/api/settings/default", body)

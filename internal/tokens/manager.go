@@ -116,7 +116,7 @@ func Open(dataDir, legacyToken string, options ...Option) (*Manager, error) {
 	if legacy := strings.TrimSpace(legacyToken); legacy != "" {
 		m.legacyHash = digest(legacy)
 	}
-	m.handler = m.newHandler()
+	m.handler = http.HandlerFunc(m.serveAPI)
 	return m, nil
 }
 
