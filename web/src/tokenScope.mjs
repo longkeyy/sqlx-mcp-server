@@ -26,11 +26,14 @@ export function addressIds(token, listedIds) {
   return [...listedIds];
 }
 
-// scopeTags describes what a token reaches, as the tags of its row.
+// scopeTags describes what a token reaches, as the tags of its row. kind says
+// which sort of tag it is ("all", "none" or "instance"), so the page need not
+// guess it from the words, which for an instance are its ID.
 export function scopeTags(token) {
   if (token.all_instances !== false)
-    return [{ label: "All instances", warning: false }];
+    return [{ kind: "all", label: "All instances", warning: false }];
   const ids = token.instances ?? [];
-  if (ids.length === 0) return [{ label: "No instances", warning: true }];
-  return ids.map((id) => ({ label: id, warning: false }));
+  if (ids.length === 0)
+    return [{ kind: "none", label: "No instances", warning: true }];
+  return ids.map((id) => ({ kind: "instance", label: id, warning: false }));
 }
