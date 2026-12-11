@@ -18,7 +18,7 @@ func TestLoadChecksTheConfiguredToken(t *testing.T) {
 		"a control char":  "admin-token-\x01-in-it-12345",
 		"fifteen letters": strings.Repeat("a", MinTokenLength-1),
 	} {
-		if _, err := loadPasswordGuard(token, dir); err == nil {
+		if _, err := Load(token, dir); err == nil {
 			t.Errorf("%s: the token was accepted", name)
 		}
 	}
@@ -26,23 +26,23 @@ func TestLoadChecksTheConfiguredToken(t *testing.T) {
 		"sixteen letters": strings.Repeat("a", MinTokenLength),
 		"padded":          "  " + adminToken + "\n",
 	} {
-		if _, err := loadPasswordGuard(token, dir); err != nil {
+		if _, err := Load(token, dir); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
 
 func TestLoadNeedsATokenOrAPlaceForThePassword(t *testing.T) {
-	if _, err := loadPasswordGuard("", ""); err == nil {
+	if _, err := Load("", ""); err == nil {
 		t.Error("no token and no data directory were accepted: the password would have nowhere to live")
 	}
-	if _, err := loadPasswordGuard("  ", " "); err == nil {
+	if _, err := Load("  ", " "); err == nil {
 		t.Error("a blank token and a blank data directory were accepted")
 	}
-	if _, err := loadPasswordGuard("", t.TempDir()); err != nil {
+	if _, err := Load("", t.TempDir()); err != nil {
 		t.Errorf("no token and a data directory: %v", err)
 	}
-	g, err := loadPasswordGuard(adminToken, "")
+	g, err := Load(adminToken, "")
 	if err != nil {
 		t.Fatalf("a token and no data directory: %v", err)
 	}
@@ -329,7 +329,7 @@ func TestOnlyThreeAdminPathsArePublic(t *testing.T) {
 }
 
 func TestANilLoggerKeepsTheDefault(t *testing.T) {
-	g, err := loadPasswordGuard("", t.TempDir(), WithLogger(nil))
+	g, err := Load("", t.TempDir(), WithLogger(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestANilLoggerKeepsTheDefault(t *testing.T) {
 // Only tests choose a cheaper hash: a guard that is loaded without options
 // makes the one that is meant to be used.
 func TestAGuardHashesAtTheDefaultCost(t *testing.T) {
-	g, err := loadPasswordGuard("", t.TempDir())
+	g, err := Load("", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestTheAllowedHostsAreCopied(t *testing.T) {
 }
 
 func TestMiddlewareNeedsAHandler(t *testing.T) {
-	g, err := loadPasswordGuard(adminToken, "")
+	g, err := Load(adminToken, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,4 +373,113 @@ func TestMiddlewareNeedsAHandler(t *testing.T) {
 		}
 	}()
 	g.Middleware(nil)
+}
+
+// A password cannot be chosen that is the MCP token, but AUTH_TOKEN can be set
+// to the password afterwards. Every MCP client would then sign in to the
+// management UI, so the server does not start.
+func TestLoadRefusesAStoredPasswordThatIsTheMCPToken(t *testing.T) {
+	const token = "the-mcp-token-of-this-server"
+	dir := t.TempDir()
+	writeHash(t, dir, token)
+
+	for name, tc := range map[string]struct {
+		configured string
+		option     Option
+	}{
+		"the token":                 {"", WithMCPToken(token)},
+		"the token with blanks":     {"", WithMCPToken("  " + token + "\n")},
+		"the token and ADMIN_TOKEN": {adminToken, WithMCPToken(token)},
+	} {
+		_, err := Load(tc.configured, dir, tc.option)
+		if err == nil {
+			t.Errorf("%s: Load accepted a password that is the MCP token", name)
+			continue
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "AUTH_TOKEN") || !strings.Contains(msg, filepath.Join(dir, PasswordFileName)) || strings.Contains(msg, token) {
+			t.Errorf("%s: error = %q; want it to name AUTH_TOKEN and the file, and not the password", name, msg)
+		}
+	}
+
+	bad := t.TempDir()
+	putPasswordFile(t, bad, "garbage\n")
+	for name, tc := range map[string]struct {
+		dir string
+		opt Option
+	}{
+		"another MCP token":               {dir, WithMCPToken("another-token-for-the-mcp")},
+		"a blank MCP token":               {dir, WithMCPToken("  ")},
+		"no MCP token":                    {dir, WithMCPToken("")},
+		"a password file that is damaged": {bad, WithMCPToken(token)},
+		"no password":                     {t.TempDir(), WithMCPToken(token)},
+	} {
+		if _, err := Load("", tc.dir, tc.opt); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestTheGuardSaysWhatItHolds(t *testing.T) {
+	tooMuchMemory := "$argon2id$v=19$m=4194304,t=3,p=2$c2FsdHNhbHRzYWx0$a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5\n"
+	for name, tc := range map[string]struct {
+		configured string
+		prepare    func(t *testing.T, dir string)
+		wantToken  bool
+		want       PasswordState
+	}{
+		"nothing":                  {"", nil, false, PasswordNone},
+		"only ADMIN_TOKEN":         {adminToken, nil, true, PasswordNone},
+		"a password":               {"", func(t *testing.T, dir string) { writeHash(t, dir, goodPassword) }, false, PasswordSet},
+		"a password and the token": {adminToken, func(t *testing.T, dir string) { writeHash(t, dir, goodPassword) }, true, PasswordSet},
+		"an empty file":            {"", func(t *testing.T, dir string) { putPasswordFile(t, dir, "") }, false, PasswordUnusable},
+		"garbage":                  {"", func(t *testing.T, dir string) { putPasswordFile(t, dir, "garbage\n") }, false, PasswordUnusable},
+		"two lines": {"", func(t *testing.T, dir string) {
+			writeHash(t, dir, goodPassword)
+			f, err := os.OpenFile(filepath.Join(dir, PasswordFileName), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if _, err := f.WriteString("second line\n"); err != nil {
+				t.Fatal(err)
+			}
+		}, false, PasswordUnusable},
+		"a hash that asks for too much": {"", func(t *testing.T, dir string) { putPasswordFile(t, dir, tooMuchMemory) }, false, PasswordUnusable},
+		"a directory in its place":      {"", func(t *testing.T, dir string) { putPasswordDir(t, dir) }, false, PasswordUnusable},
+	} {
+		dir := t.TempDir()
+		if tc.prepare != nil {
+			tc.prepare(t, dir)
+		}
+		g, err := Load(tc.configured, dir)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if g.HasAdminToken() != tc.wantToken {
+			t.Errorf("%s: HasAdminToken = %v, want %v", name, g.HasAdminToken(), tc.wantToken)
+		}
+		if want := filepath.Join(dir, PasswordFileName); g.PasswordPath() != want {
+			t.Errorf("%s: PasswordPath = %q, want %q", name, g.PasswordPath(), want)
+		}
+		state, problem := g.Password()
+		if state != tc.want {
+			t.Errorf("%s: Password = %v, want %v", name, state, tc.want)
+		}
+		switch {
+		case state == PasswordUnusable && (problem == nil || !strings.Contains(problem.Error(), PasswordFileName)):
+			t.Errorf("%s: the problem is %v; want one that names the file", name, problem)
+		case state != PasswordUnusable && problem != nil:
+			t.Errorf("%s: a problem with a usable state: %v", name, problem)
+		}
+	}
+
+	// Without a data directory there is no file to name.
+	g, err := Load(adminToken, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, problem := g.Password(); state != PasswordNone || problem != nil || g.PasswordPath() != "" {
+		t.Errorf("no directory: %v, %v, %q", state, problem, g.PasswordPath())
+	}
 }

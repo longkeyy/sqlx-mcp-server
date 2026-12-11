@@ -85,8 +85,8 @@ func (e httpError) Error() string { return e.message }
 // larger mux; all routes are absolute and start with /api.
 //
 // The API has no login and no rule about Origin: serve mounts it behind the
-// admin token (internal/adminauth), which only the Authorization header can
-// carry, so a page on another site cannot call it.
+// admin credentials (internal/adminauth: ADMIN_TOKEN or a session), which only
+// the Authorization header can carry, so a page on another site cannot call it.
 func (m *Manager) Handler() http.Handler {
 	return http.HandlerFunc(m.serveHTTP)
 }

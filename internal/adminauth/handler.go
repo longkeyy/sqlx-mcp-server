@@ -40,7 +40,7 @@ const (
 // logout and password need a sign-in, so they go on api, the mux behind
 // Middleware. Every other path under /api/admin/ falls to the guard like the
 // rest of /api: 401 without credentials, whatever the API answers with them.
-func (g *pwGuard) Register(public, api *http.ServeMux) {
+func (g *Guard) Register(public, api *http.ServeMux) {
 	public.HandleFunc(statusPath, g.handleStatus)
 	public.HandleFunc(setupPath, g.handleSetup)
 	public.HandleFunc(loginPath, g.handleLogin)
@@ -50,7 +50,7 @@ func (g *pwGuard) Register(public, api *http.ServeMux) {
 
 // handleStatus tells the page which form to show: one to set the first
 // password, or one to sign in.
-func (g *pwGuard) handleStatus(w http.ResponseWriter, r *http.Request) {
+func (g *Guard) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodGet) {
 		return
 	}
@@ -67,7 +67,7 @@ func (g *pwGuard) handleStatus(w http.ResponseWriter, r *http.Request) {
 // handleSetup sets the first password. Whoever asks first sets it, so what is
 // checked is only that the request is not a page speaking for the visitor's
 // browser (the Host), and that no one else got there first (O_EXCL).
-func (g *pwGuard) handleSetup(w http.ResponseWriter, r *http.Request) {
+func (g *Guard) handleSetup(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -121,7 +121,7 @@ func (g *pwGuard) handleSetup(w http.ResponseWriter, r *http.Request) {
 // is the whole defence: refuse what costs nothing to refuse, then the clients
 // that are locked, then ADMIN_TOKEN, which needs no hash, and only then spend
 // a key derivation, one at a time.
-func (g *pwGuard) handleLogin(w http.ResponseWriter, r *http.Request) {
+func (g *Guard) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -183,7 +183,7 @@ func (g *pwGuard) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // handleLogout ends the session that makes the request. ADMIN_TOKEN is no
 // session: it is answered the same and nothing happens.
-func (g *pwGuard) handleLogout(w http.ResponseWriter, r *http.Request) {
+func (g *Guard) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -197,7 +197,7 @@ func (g *pwGuard) handleLogout(w http.ResponseWriter, r *http.Request) {
 // handlePassword changes the password of a signed-in administrator, who has to
 // give the current one again. The answer to a wrong current password is 403,
 // never 401: a client takes a 401 to mean its session has ended.
-func (g *pwGuard) handlePassword(w http.ResponseWriter, r *http.Request) {
+func (g *Guard) handlePassword(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -273,7 +273,7 @@ func (g *pwGuard) handlePassword(w http.ResponseWriter, r *http.Request) {
 // startSession answers a sign-in whose password was accepted, with a session
 // under the file as it was read for the check. A file that cannot be read
 // cannot back a session.
-func (g *pwGuard) startSession(w http.ResponseWriter, snap snapshot, status int) {
+func (g *Guard) startSession(w http.ResponseWriter, snap snapshot, status int) {
 	e, ok := snap.epoch()
 	if !ok {
 		g.serverError(w, snap.err, msgFault)
@@ -282,14 +282,14 @@ func (g *pwGuard) startSession(w http.ResponseWriter, snap snapshot, status int)
 	g.respondSession(w, status, e)
 }
 
-func (g *pwGuard) respondSession(w http.ResponseWriter, status int, e epoch) {
+func (g *Guard) respondSession(w http.ResponseWriter, status int, e epoch) {
 	token, expires := g.sessions.issue(e)
 	writeJSON(w, status, map[string]string{"token": token, "expires_at": expires.UTC().Format(time.RFC3339)})
 }
 
 // refuse answers a password that did not match. It counts against the client,
 // and the log says when that begins a lock.
-func (g *pwGuard) refuse(w http.ResponseWriter, key string, status int, message string) {
+func (g *Guard) refuse(w http.ResponseWriter, key string, status int, message string) {
 	if lock := g.throttle.fail(key); lock > 0 {
 		g.logf("Warning: admin sign-ins from %s are locked for %s after repeated failed attempts", key, lock)
 	}
@@ -298,7 +298,7 @@ func (g *pwGuard) refuse(w http.ResponseWriter, key string, status int, message 
 
 // answerIfLocked answers 429 and returns true when the client has to wait.
 // Nothing was checked, so nothing is counted and the lock is not extended.
-func (g *pwGuard) answerIfLocked(w http.ResponseWriter, key string) bool {
+func (g *Guard) answerIfLocked(w http.ResponseWriter, key string) bool {
 	wait := g.throttle.wait(key)
 	if wait <= 0 {
 		return false
@@ -317,7 +317,7 @@ func (g *pwGuard) answerIfLocked(w http.ResponseWriter, key string) bool {
 // queue is full, or when the client has been locked in the meantime: a burst of
 // guesses sent together passes the first check together, and without the
 // second one every one of them would be checked.
-func (g *pwGuard) takeTurn(w http.ResponseWriter, r *http.Request, key string) (release func()) {
+func (g *Guard) takeTurn(w http.ResponseWriter, r *http.Request, key string) (release func()) {
 	release, err := g.kdf.acquire(r.Context())
 	if err != nil {
 		g.busy(w)
@@ -332,18 +332,18 @@ func (g *pwGuard) takeTurn(w http.ResponseWriter, r *http.Request, key string) (
 
 // busy answers a request that was turned away because passwords are being
 // checked for other requests already. It was no attempt at a password.
-func (g *pwGuard) busy(w http.ResponseWriter) {
+func (g *Guard) busy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
 	writeJSONError(w, http.StatusServiceUnavailable, "the server is busy checking passwords; try again in a moment")
 }
 
-func (g *pwGuard) alreadySet(w http.ResponseWriter) {
+func (g *Guard) alreadySet(w http.ResponseWriter) {
 	writeJSONError(w, http.StatusConflict, "an admin password or ADMIN_TOKEN is already set; sign in instead")
 }
 
 // serverError answers 500 with a message that says nothing about the file, and
 // puts the reason, which does, in the log.
-func (g *pwGuard) serverError(w http.ResponseWriter, err error, message string) {
+func (g *Guard) serverError(w http.ResponseWriter, err error, message string) {
 	if errors.Is(err, errBadHash) {
 		err = fmt.Errorf("admin password: %s: %w", g.file.path, err)
 	}

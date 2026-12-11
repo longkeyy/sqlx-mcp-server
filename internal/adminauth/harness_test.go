@@ -45,7 +45,7 @@ func (s *syncBuffer) String() string {
 type harness struct {
 	t     *testing.T
 	dir   string
-	guard *pwGuard
+	guard *Guard
 	clock *fakeClock
 	logs  *syncBuffer
 	root  http.Handler
@@ -65,7 +65,7 @@ func newHarnessIn(t *testing.T, dir, configured string, opts ...Option) *harness
 	clock.In(time.FixedZone("UTC+8", 8*3600))
 	logs := &syncBuffer{}
 	options := append([]Option{withClock(clock.Now), withCost(cheap), WithLogger(log.New(logs, "", 0))}, opts...)
-	guard, err := loadPasswordGuard(configured, dir, options...)
+	guard, err := Load(configured, dir, options...)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -204,7 +204,7 @@ func writeHash(t *testing.T, dir, password string) {
 // running and the queue is full. The release function may be called more than
 // once. A request that needs no derivation is
 // untouched, which is how the tests show a refusal costs no hash.
-func fillSlot(t *testing.T, g *pwGuard) (release func()) {
+func fillSlot(t *testing.T, g *Guard) (release func()) {
 	t.Helper()
 	g.kdf.running <- struct{}{}
 	g.kdf.mu.Lock()
@@ -223,7 +223,7 @@ func fillSlot(t *testing.T, g *pwGuard) (release func()) {
 
 // holdSlot makes derivations queue behind one that never finishes, until
 // release is called, which may be more than once.
-func holdSlot(t *testing.T, g *pwGuard) (release func()) {
+func holdSlot(t *testing.T, g *Guard) (release func()) {
 	t.Helper()
 	g.kdf.running <- struct{}{}
 	var once sync.Once

@@ -43,7 +43,7 @@ func (r *Router) callInstance(ctx context.Context, id, name string, arguments ma
 
 // CallMetadata serves the trusted admin metadata API; it cannot execute SQL.
 // It checks no credential: the caller must have admitted the admin before
-// invoking it, as serve does by putting every /api route behind the admin token.
+// invoking it, as serve does by putting every /api route behind the admin credentials.
 func (r *Router) CallMetadata(ctx context.Context, id, name string, arguments map[string]any) (*mcp.CallToolResult, error) {
 	if name != "list_objects" && name != "describe_object" {
 		return nil, fmt.Errorf("metadata tool is not allowed")

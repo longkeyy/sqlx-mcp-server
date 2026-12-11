@@ -301,8 +301,8 @@ Flags:
   --listen string         HTTP listen address for serve (default: LISTEN, then %s)
   --data-dir string       Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
   --auth-token string     Legacy MCP token with execute permission (default: AUTH_TOKEN)
-  --admin-token string    Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN;
-                          otherwise serve creates <data-dir>/admin-token)
+  --admin-token string    Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN).
+                          Without one, the first visit to the management UI chooses an admin password
   --allowed-hosts string  Host headers the MCP routes accept besides loopback names, comma-separated
                           host or host:port entries (default: ALLOWED_HOSTS; see "Reverse proxy" in the README)
 Environment:
@@ -324,7 +324,7 @@ Routes (serve):
   POST /db/{id}/mcp     Streamable HTTP MCP bound to one instance
   GET  /db/{id}/sse     Legacy SSE MCP bound to one instance
   POST /db/{id}/message Legacy SSE message endpoint bound to one instance
-       /api/...         Management API used by the UI; needs the admin token
+       /api/...         Management API used by the UI; needs the admin token or a signed-in session
        /                Management UI
 
 Notes:
