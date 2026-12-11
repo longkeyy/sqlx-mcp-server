@@ -697,6 +697,7 @@ function App() {
             Admin token
             <Input.Password
               ref={tokenInput}
+              aria-label="Admin token"
               prefix={<SecretIcon />}
               autoComplete="current-password"
               data-testid="admin-token-input"

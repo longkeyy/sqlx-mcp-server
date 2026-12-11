@@ -38,6 +38,7 @@ async function mockApi(page, { requireToken = false } = {}) {
       defaultInstance = r.postDataJSON().instance;
     else if (u.pathname === "/api/settings")
       data = { default_instance: defaultInstance };
+    else if (u.pathname === "/api/connection/test") data = { ok: true };
     else if (u.pathname === "/api/instances/app/test") data = { ok: true };
     else if (u.pathname === "/api/instances/down/test")
       data = { ok: false, error: refused };
@@ -244,6 +245,9 @@ test("signing in submits with an icon", async ({ page }) => {
   const dialog = page.getByRole("dialog");
   await dialogOpen(page);
   await expect(dialog).toContainText("The management UI needs the admin token");
+  // The field is named by its label alone, not also by the eye icon that
+  // shows or hides what is typed.
+  await expect(page.getByTestId("admin-token-input")).toHaveAccessibleName("Admin token");
   await page.getByTestId("admin-token-input").fill("admin-token-for-the-test");
   await expectIconButton(page, page.getByTestId("admin-token-submit"), "Sign in");
   await page.getByTestId("admin-token-submit").click();
@@ -279,4 +283,89 @@ test("no button on any page or dialog is without a name", async ({ page }) => {
   await page.getByTestId("token-save").click();
   await expect(page.getByTestId("token-secret")).toBeVisible();
   await check("new token and its addresses");
+});
+
+// iconsIn counts the icons an element holds, apart from antd's own controls.
+const iconsIn = (locator) => locator.locator(".anticon");
+
+// choose picks a database type in the connection form.
+async function chooseType(page, type) {
+  await page.getByTestId("connection-type").click();
+  await page.getByTitle(type, { exact: true }).click();
+}
+
+test("testing a connection is an icon button and its result has an icon", async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByTestId("instance-add").click();
+  await dialogOpen(page);
+  await expectIconButton(page, page.getByTestId("connection-test"), "Test connection");
+  await page.getByTestId("connection-test").click();
+  const result = page.getByTestId("connection-test-result");
+  await expect(result).toHaveText("Connected");
+  await expect(iconsIn(result)).toHaveCount(1);
+});
+
+test("each input of a server connection has an icon and keeps its name", async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByTestId("instance-add").click();
+  await dialogOpen(page);
+  await chooseType(page, "mysql");
+  for (const [id, name] of [
+    ["connection-host", "Host"],
+    ["connection-port", "Port"],
+    ["connection-user", "Username"],
+    ["connection-password", "Password"],
+    ["connection-database", "Database"],
+    ["instance-dsn", "Connection string (paste here)"],
+  ]) {
+    const input = page.getByTestId(id);
+    // The words stay, and the icon in front of the input does not change what
+    // a screen reader calls it.
+    await expect(input, `${name}: name`).toHaveAccessibleName(name);
+    await expect(
+      iconsIn(input.locator("xpath=ancestor::label[1]").locator(".ant-input-prefix")),
+      `${name}: icon`,
+    ).toHaveCount(1);
+  }
+});
+
+test("SQLite storage and the advanced parameters have icons", async ({ page }) => {
+  await open(page);
+  await page.getByTestId("instance-add").click();
+  await dialogOpen(page);
+  await chooseType(page, "sqlite");
+  const storage = page.getByTestId("connection-storage");
+  for (const name of ["Memory", "File"]) {
+    await expect(storage.getByRole("radio", { name, exact: true })).toBeAttached();
+    await expect(iconsIn(storage.locator("label", { hasText: name })), name).toHaveCount(1);
+  }
+  await storage.getByText("File", { exact: true }).click();
+  await expect(
+    iconsIn(page.getByTestId("connection-path").locator("xpath=ancestor::label[1]").locator(".ant-input-prefix")),
+  ).toHaveCount(1);
+  const summary = page.locator("summary", { hasText: "Advanced parameters" });
+  await expect(summary).toHaveText("Advanced parameters");
+  await expect(iconsIn(summary)).toHaveCount(1);
+});
+
+test("the notices of the connection form carry an icon", async ({ page }) => {
+  await open(page);
+  const dialog = page.getByRole("dialog");
+  await page.getByTestId("instance-add").click();
+  await dialogOpen(page);
+  await page.getByTestId("instance-dsn").fill("not a connection string");
+  const problem = dialog.locator(".ant-alert-error");
+  await expect(problem).toBeVisible();
+  await expect(iconsIn(problem)).toHaveCount(1);
+  await closeDialog(page);
+
+  await page.getByTestId("instance-row-app").getByTestId("instance-edit").click();
+  await dialogOpen(page);
+  const keep = dialog.locator(".ant-alert", { hasText: "Keep existing connection" });
+  await expect(keep).toBeVisible();
+  await expect(iconsIn(keep)).toHaveCount(1);
 });

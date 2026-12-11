@@ -13,6 +13,21 @@ import {
   liveConnection,
   suggestions,
 } from "./connection.mjs";
+import IconButton from "./IconButton.jsx";
+import {
+  AddressIcon,
+  DatabaseIcon,
+  FileIcon,
+  HostIcon,
+  MemoryIcon,
+  MoreIcon,
+  PasswordIcon,
+  PathIcon,
+  PortIcon,
+  SettingsIcon,
+  TestIcon,
+  UserIcon,
+} from "./icons.jsx";
 // request sends a management API call and returns the response; see
 // adminApi.mjs.
 export default function ConnectionFields({ form, set, request }) {
@@ -76,7 +91,10 @@ export default function ConnectionFields({ form, set, request }) {
     <>
       {form.edit && (
         <>
-          <Alert message="Keep existing connection. Replacing requires full credentials." />
+          <Alert
+            showIcon
+            message="Keep existing connection. Replacing requires full credentials."
+          />
           <label>
             Replace connection{" "}
             <Switch
@@ -158,8 +176,10 @@ export default function ConnectionFields({ form, set, request }) {
               data-testid="connection-type"
               aria-label="Database type"
               aria-expanded={picker}
+              icon={<MoreIcon />}
+              iconPosition="end"
             >
-              {labels[c.type]} ▾
+              {labels[c.type]}
             </Button>
           </Popover>
           {c.type === "sqlite" ? (
@@ -173,8 +193,22 @@ export default function ConnectionFields({ form, set, request }) {
                 optionType="button"
                 buttonStyle="solid"
                 options={[
-                  { value: "memory", label: "Memory" },
-                  { value: "file", label: "File" },
+                  {
+                    value: "memory",
+                    label: (
+                      <>
+                        <MemoryIcon /> Memory
+                      </>
+                    ),
+                  },
+                  {
+                    value: "file",
+                    label: (
+                      <>
+                        <FileIcon /> File
+                      </>
+                    ),
+                  },
                 ]}
               />
               <p>
@@ -187,6 +221,7 @@ export default function ConnectionFields({ form, set, request }) {
                   File path
                   <Input
                     data-testid="connection-path"
+                    prefix={<PathIcon />}
                     value={c.path}
                     placeholder="/data/app.db"
                     onChange={(e) => update("path", e.target.value)}
@@ -197,23 +232,26 @@ export default function ConnectionFields({ form, set, request }) {
           ) : (
             <div className="connection-grid">
               {[
-                ["host", "Host"],
-                ["port", "Port"],
-                ["user", "Username"],
-                ["password", "Password"],
-                ["database", "Database"],
-              ].map(([key, label]) => (
+                ["host", "Host", <HostIcon />],
+                ["port", "Port", <PortIcon />],
+                ["user", "Username", <UserIcon />],
+                ["password", "Password", <PasswordIcon />],
+                ["database", "Database", <DatabaseIcon />],
+              ].map(([key, label, icon]) => (
                 <label key={key}>
                   {label}
                   {key === "password" ? (
                     <Input.Password
+                      aria-label={label}
                       data-testid={"connection-" + key}
+                      prefix={icon}
                       value={c[key]}
                       onChange={(e) => update(key, e.target.value)}
                     />
                   ) : (
                     <Input
                       data-testid={"connection-" + key}
+                      prefix={icon}
                       value={c[key]}
                       onChange={(e) => update(key, e.target.value)}
                     />
@@ -232,7 +270,9 @@ export default function ConnectionFields({ form, set, request }) {
             </label>
           )}
           <details>
-            <summary>Advanced parameters</summary>
+            <summary>
+              <SettingsIcon /> Advanced parameters
+            </summary>
             {Object.entries(optionsFor(c.type)).map(([key, values]) => {
               const selected = new URLSearchParams(c.params).get(key) || "";
               return (
@@ -287,6 +327,7 @@ export default function ConnectionFields({ form, set, request }) {
             Connection string (paste here)
             <Input
               data-testid="instance-dsn"
+              prefix={<AddressIcon />}
               value={form.dsn}
               placeholder={example}
               onChange={(e) => {
@@ -304,23 +345,26 @@ export default function ConnectionFields({ form, set, request }) {
               }}
             />
           </label>
-          {form.parseError && <Alert type="error" message={form.parseError} />}
+          {form.parseError && (
+            <Alert type="error" showIcon message={form.parseError} />
+          )}
         </>
       )}
-      <Button
+      <IconButton
         data-testid="connection-test"
+        label="Test connection"
+        icon={<TestIcon />}
         loading={loading}
         disabled={
           (!form.edit || form.replace) && (!form.dsn || !!form.parseError)
         }
         onClick={testConnection}
-      >
-        Test connection
-      </Button>
+      />
       {result && (
         <Alert
           data-testid="connection-test-result"
           type={result.ok ? "success" : "error"}
+          showIcon
           message={result.message}
         />
       )}
