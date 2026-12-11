@@ -391,6 +391,8 @@ UI asks for it to sign in.
   Desktop or a reverse proxy on the same machine share one allowance.
   Restarting the server clears it. Checking a password takes a moment and
   64 MiB, one at a time; a burst beyond a short queue is turned away with 503.
+  Go gives freed memory back slowly, so a server that has checked a password
+  can stay near 200 MiB: give a container 256 MiB or more.
 - **Change it** with the **Change password** icon in the header of the UI. It
   asks for the current password, and ends every other session.
 - **Forgot it, or want another:** run the command on the host of the server,
