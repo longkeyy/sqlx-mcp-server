@@ -6,6 +6,12 @@ The interface manages instances, connection tests, defaults, metadata browsing, 
 
 Module browser acceptance uses mocked API responses with actual embedded assets. Full application acceptance must mount the real instance, metadata and token APIs. The admin token remains required on every `/api` call; the backend has no rule about `Origin`.
 
+## Icons
+
+The controls that do something are icons without words: navigation, add, save, confirm, test connection, set default, browse, edit, delete and revoke, next page, sign in and sign out. Each keeps the name it had as text, as its accessible name (`aria-label`), and shows it as a tooltip while the pointer is over it and while it has focus from the keyboard. A click, or a dialog handing the focus back to the button that opened it, does not leave the tooltip open. `web/src/IconButton.jsx` refuses a button without a label, so no icon is nameless. The icons come from `@ant-design/icons`, are bundled with the UI and need no CDN, and live in `web/src/icons.jsx`, which hides them from assistive technology: the control carries the name.
+
+Words stay where they are the information: headings, field labels, names, IDs, notes, table names and addresses, error messages, the choice controls (database type, SQLite storage, advanced parameters), the `Allow writes` and `Read only` tags, and the warning that a new token is shown once. A connection that failed shows its error beside the red icon; an untested or working one is only an icon. The status icons differ in shape as well as colour. `data-testid`, `data-status` and `data-default` do not depend on the icons. `web/tests/icons.spec.mjs` checks the names, the tooltips and that no button is nameless.
+
 ## Connection form
 
 Choose a database type to use its default port, then enter host, credentials and database. SQLite offers a server file path or ephemeral memory database. Pasting a URL-style DSN populates the fields; extra query parameters are retained. Fields and the plaintext DSN stay synchronized automatically; there is no separate generation step. Credentials and database path components are percent-encoded. Blank instance names receive type/user/port/random suffix, or SQLite filename/suffix. A stable random ID is populated and can be edited only before creation.

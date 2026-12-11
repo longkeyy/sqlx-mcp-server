@@ -294,7 +294,7 @@ never prints the token.
 The UI keeps the token in the browser's local storage and sends it in the
 header. When storage refuses the write, the token lasts until the page is
 closed. The prompt refuses a token with characters a browser cannot send in a
-header and says so. **Sign out** removes the token, clears everything loaded
+header and says so. The **Sign out** icon removes the token, clears everything loaded
 with it and drops the replies to requests still in flight.
 
 ## Failure behaviour

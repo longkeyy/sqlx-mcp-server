@@ -13,7 +13,8 @@ Set it with `ADMIN_TOKEN` or `--admin-token` (at least 16 visible ASCII
 characters, other than `AUTH_TOKEN`); otherwise `serve` generates one on first
 start in `<data-dir>/admin-token` (mode `0600`) and logs the file's path, never
 the token. The UI asks for the token when the API answers 401, keeps it in the
-browser's local storage, and forgets it on **Sign out**, along with everything
+browser's local storage, and forgets it when you click the **Sign out** icon,
+along with everything
 loaded with it. MCP tokens do not open the management API, and the admin token
 does not open the MCP routes. The API has no rule about `Origin` or `Host`: a
 page on another site cannot call it, because the token travels only in the
