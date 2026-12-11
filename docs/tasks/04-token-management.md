@@ -58,8 +58,9 @@ var ErrClosed       error // Manager 已关闭
 - 错误统一为 JSON `{"error":"..."}`，所有响应带 `Cache-Control: no-store` 和
   `X-Content-Type-Options: nosniff`；500 不回显存储细节。
 - 其他方法返回 405 并带 `Allow`；集合外的路径 404。
-- 写操作经 `http.NewCrossOriginProtection()` 保护：跨站浏览器请求 403，
-  不带 Origin/Sec-Fetch-Site 的 CLI 请求照常放行。
+- 写操作不看 Origin 和 Sec-Fetch-Site。`cmd/sql-mcp` 把 Handler 挂在管理口令
+  （`internal/adminauth`）之后，口令只能放在 `Authorization` 头里，其他站点的页面
+  带不上；最初用的 `http.NewCrossOriginProtection()` 在口令之后不再增加保护，已移除。
 
 ## 接线要求（后续集成任务）
 
@@ -78,7 +79,7 @@ var ErrClosed       error // Manager 已关闭
 
 模块内单元测试（`internal/tokens/*_test.go`）覆盖：bootstrap→首次建 token 后收紧、撤销即时生效且持久、
 legacy token 兼容、存储中无明文且文件权限 0600、特殊字符 dataDir、并发授权、关闭后 fail closed、
-Bearer/query 解析与优先级、401 challenge、跨站写拒绝、全部输入校验分支、Handler 生命周期。
+Bearer/query 解析与优先级、401 challenge、写操作不看 Origin/Sec-Fetch-Site、全部输入校验分支、Handler 生命周期。
 
 实测：
 

@@ -15,13 +15,16 @@ start in `<data-dir>/admin-token` (mode `0600`) and logs the file's path, never
 the token. The UI asks for the token when the API answers 401, keeps it in the
 browser's local storage, and forgets it on **Sign out**, along with everything
 loaded with it. MCP tokens do not open the management API, and the admin token
-does not open the MCP routes. Browser writes also require a matching Origin.
+does not open the MCP routes. The API has no rule about `Origin` or `Host`: a
+page on another site cannot call it, because the token travels only in the
+`Authorization` header, which such a page can neither attach (the preflight is
+refused) nor read from the UI's local storage.
 
 Both credentials travel in plain HTTP. For access from other hosts, put the
-server behind a TLS reverse proxy or a VPN; the proxy must preserve the public
-host, and `ALLOWED_HOSTS` must name it, or a proxy on the same machine gets
-`403 invalid Host header` from the MCP routes (see "Reverse proxy" in the
-README).
+server behind a TLS reverse proxy or a VPN. The UI works behind a proxy that
+terminates TLS as it is. A proxy on the same machine that forwards the public
+host gets `403 invalid Host header` from the MCP routes until `ALLOWED_HOSTS`
+names it (see "Reverse proxy" in the README).
 
 `/mcp` and `/sse` discover the instances their token reaches with
 `list_instances`; database tool calls

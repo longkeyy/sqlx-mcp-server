@@ -489,25 +489,31 @@ An address that carries a token is as secret as the token:
 
 ### Reverse proxy
 
-Behind a reverse proxy, two settings have to agree on the public host name:
+The UI and `/api/...` work behind a proxy that terminates TLS as they are: the
+management API looks at neither the `Origin` nor the `Host` of a request, so the
+scheme and name the browser used do not matter. What keeps a page on another
+site out of it is the admin token, which it accepts only in an `Authorization`
+header, never in a cookie or the query. Such a page cannot attach that header
+(the browser's preflight is refused), and cannot read the token the UI keeps for
+its own address.
 
-- **The proxy forwards the public `Host`.** The management API compares a
-  browser's `Origin` with the request's `Host`, so a proxy that rewrites the
-  `Host` to the upstream address breaks the UI's writes.
-- **`ALLOWED_HOSTS` names it.** The MCP routes (`/mcp`, `/sse`, `/message`,
-  `/db/...`, and the same routes under `/t/<token>/`) check the `Host` of
-  requests, as a defence against DNS rebinding: a web page can point its own
-  domain at `127.0.0.1` and so send a visitor's browser to a server on their
-  machine, but the `Host` it sends names that domain.
-  - Without `ALLOWED_HOSTS`, a request that reaches `serve` on a loopback
-    address must carry a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`);
-    any other gets `403 Forbidden: invalid Host header "..."`. A proxy on the
-    same machine that connects to `127.0.0.1` and forwards the public `Host` is
-    refused this way. A request that arrives on another address, such as a
-    container's, is not checked.
-  - With `ALLOWED_HOSTS`, every request needs a loopback `Host` or a listed
-    one, whatever address it arrives on. Name every host your clients use,
-    an IP address included.
+The MCP routes (`/mcp`, `/sse`, `/message`, `/db/...`, and the same routes under
+`/t/<token>/`) do check the `Host`, as a defence against DNS rebinding: a web
+page can point its own domain at `127.0.0.1` and so send a visitor's browser to
+a server on their machine, but the `Host` it sends names that domain.
+
+- Without `ALLOWED_HOSTS`, a request that reaches `serve` on a loopback
+  address must carry a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`);
+  any other gets `403 Forbidden: invalid Host header "..."`. A request that
+  arrives on another address, such as a container's, is not checked.
+- With `ALLOWED_HOSTS`, every request needs a loopback `Host` or a listed
+  one, whatever address it arrives on. Name every host your clients use,
+  an IP address included.
+
+A proxy on the same machine connects to `serve` on a loopback address, so it has
+two ways through: send the upstream address as the `Host`, which is loopback
+(nginx does this unless told otherwise), or forward the public `Host` and name it
+in `ALLOWED_HOSTS`.
 
 `ALLOWED_HOSTS` is a comma-separated list of host names or IP addresses, each
 with an optional port. An entry without a port matches that host on any port;
@@ -518,11 +524,7 @@ ignored. An entry with a scheme, a path, credentials, a wildcard or a space
 stops `serve` with a configuration error that does not repeat the value.
 `/healthz`, `/api/...` and the UI do not check the `Host`.
 
-```env
-ALLOWED_HOSTS=mcp.example.com
-```
-
-nginx on the same machine:
+nginx on the same machine needs no setting of its own:
 
 ```nginx
 server {
@@ -532,7 +534,6 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8088;
-        proxy_set_header Host $host;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_buffering off;    # streamed replies and SSE
@@ -541,14 +542,27 @@ server {
 }
 ```
 
-`$host` leaves the port out. If clients reach the proxy on a port other than 80
-or 443, forward `$http_host` instead, which keeps it: the management API's
-Origin check compares the port as well.
+To have `serve` check the public host as well, forward it and name it:
+
+```nginx
+        proxy_set_header Host $host;
+```
+
+```env
+ALLOWED_HOSTS=mcp.example.com
+```
+
+`$host` leaves the port out, which matches an entry without a port and one for
+port 80 or 443. For an entry with another port, such as `mcp.example.com:8443`,
+forward `$http_host` instead, which keeps it.
 
 **Upgrading:** earlier versions did not check the `Host` of MCP requests. After
 an upgrade, a proxy on the same machine that forwards the public `Host` gets
 `403 invalid Host header` from the MCP routes until `ALLOWED_HOSTS` names that
-host. Request bodies over 4 MiB, which earlier versions accepted, now get 413.
+host, or until the proxy sends the upstream address as the `Host`. Request
+bodies over 4 MiB, which earlier versions accepted, now get 413. The management
+API no longer refuses a browser write whose `Origin` does not match the `Host`;
+that rule also refused the UI's own writes behind a TLS-terminating proxy.
 
 ### Client Examples
 
