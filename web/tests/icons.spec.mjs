@@ -129,6 +129,25 @@ test("a keyboard user gets the tooltip too", async ({ page }) => {
   await expect(tooltip(page, "Instances")).toBeVisible();
 });
 
+// antd gives the focus back to the button that opened a dialog once the dialog
+// is closed. A mouse user did not focus that button with the keyboard, the
+// pointer is elsewhere, and nothing would close a tooltip opened by the focus,
+// so the name would hang over the page until the next click.
+test("a tooltip does not stay open after a dialog closes", async ({ page }) => {
+  await open(page);
+  const remove = page
+    .getByTestId("instance-row-app")
+    .getByTestId("instance-delete");
+  await remove.click();
+  await dialogOpen(page);
+  await closeDialog(page);
+  await expect(remove).toBeFocused();
+  // A tooltip opened by that focus shows at once; wait past it so that
+  // finding none means none, not none yet.
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+});
+
 test("the header is icons and marks the current page", async ({ page }) => {
   await open(page);
   const instancesNav = page.getByTestId("nav-instances"),
