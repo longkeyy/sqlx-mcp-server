@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -322,13 +323,27 @@ var apiRoutes = []string{
 
 // TestManagedHandlerRequiresTheAdminTokenOnTheAPI sends every method to every
 // /api route. Only "Authorization: Bearer <admin token>" gets through: no
-// credentials, a wrong token, an MCP token, a token in the query and a header
-// without the Bearer scheme all get 401, and a refused request changes nothing.
+// credentials, a wrong token, an MCP token, and the admin token itself in the
+// query, in a cookie, as basic credentials, without the Bearer scheme or in
+// another header all get 401, and a refused request changes nothing. The
+// cookie and basic credentials are what a browser attaches by itself; if one
+// of them could carry the token, a page on another site could use it.
 func TestManagedHandlerRequiresTheAdminTokenOnTheAPI(t *testing.T) {
 	mcpToken := randomToken(t)
 	handler := newTestManagedHandler(t, mcpToken, markerDatabase(t, "app"), markerDatabase(t, "other"))
 	bearer := func(token string) map[string]string {
 		return map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + token}
+	}
+	basic := func(user, password string) map[string]string {
+		return map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))}
+	}
+	// carriers puts value under each name, joined by sep (a Cookie header or a query).
+	carriers := func(sep, value string, names ...string) string {
+		pairs := make([]string, len(names))
+		for i, name := range names {
+			pairs[i] = name + "=" + value
+		}
+		return strings.Join(pairs, sep)
 	}
 	refusals := []struct {
 		name    string
@@ -343,6 +358,16 @@ func TestManagedHandlerRequiresTheAdminTokenOnTheAPI(t *testing.T) {
 		{name: "MCP token in the query", query: "?token=" + url.QueryEscape(mcpToken)},
 		{name: "admin token without the scheme", headers: map[string]string{"Authorization": handler.adminToken}},
 		{name: "admin token as basic credentials", headers: map[string]string{"Authorization": "Basic " + handler.adminToken}},
+		{name: "admin token as the password of well-formed basic credentials", headers: basic("admin", handler.adminToken)},
+		{name: "admin token as the user name of well-formed basic credentials", headers: basic(handler.adminToken, "")},
+		{name: "admin token in cookies", headers: map[string]string{"Cookie": carriers("; ", handler.adminToken,
+			"admin-token", "admin_token", "adminToken", "ADMIN_TOKEN", "token", "access_token", "session", "sql-mcp-admin")}},
+		{name: "admin token in the query under other names", query: "?" + carriers("&", url.QueryEscape(handler.adminToken),
+			"admin_token", "access_token", "api_key", "key", "auth")},
+		{name: "admin token in other headers", headers: map[string]string{
+			"X-Admin-Token": handler.adminToken, "X-Auth-Token": handler.adminToken, "X-Api-Key": handler.adminToken,
+			"Proxy-Authorization": "Bearer " + handler.adminToken,
+		}},
 	}
 	// Reaching the API, this body would create a token and an instance and
 	// make "other" the default instance.
@@ -354,7 +379,9 @@ func TestManagedHandlerRequiresTheAdminTokenOnTheAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	methods := []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions,
+	}
 	state := func() string {
 		var out strings.Builder
 		for _, path := range []string{"/api/tokens", "/api/instances", "/api/settings"} {

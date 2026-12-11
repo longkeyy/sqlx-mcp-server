@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -101,24 +102,33 @@ func TestManagementAPIIsClosedToOtherSitesByTheAdminToken(t *testing.T) {
 		} {
 			headers := withHeaders(handler.adminHeaders(), tc.extra)
 			id := "app" + string(rune('a'+i))
-
-			created := doRequest(t, handler, http.MethodPost, "/api/instances", strings.NewReader(`{"id":"`+id+`","dsn":"`+dsn+`"}`), headers)
-			if created.Code != http.StatusCreated {
-				t.Errorf("%s: POST /api/instances status=%d body=%s", tc.name, created.Code, created.Body.String())
+			// send makes one call and checks that the answer, whatever it is,
+			// grants a page on another origin nothing.
+			send := func(method, path, body string, want int) []byte {
+				t.Helper()
+				resp := doRequest(t, handler, method, path, strings.NewReader(body), headers)
+				if resp.Code != want {
+					t.Errorf("%s: %s %s status=%d, want %d (body=%s)", tc.name, method, path, resp.Code, want, resp.Body.String())
+				}
+				assertNoCORSHeaders(t, tc.name+": "+method+" "+path, resp)
+				return resp.Body.Bytes()
 			}
-			assertNoCORSHeaders(t, tc.name+": POST /api/instances", created)
 
-			token := doRequest(t, handler, http.MethodPost, "/api/tokens", strings.NewReader(`{"name":"`+tc.name+`"}`), headers)
-			if token.Code != http.StatusCreated {
-				t.Errorf("%s: POST /api/tokens status=%d body=%s", tc.name, token.Code, token.Body.String())
-			}
-			assertNoCORSHeaders(t, tc.name+": POST /api/tokens", token)
+			send(http.MethodPost, "/api/instances", `{"id":"`+id+`","dsn":"`+dsn+`"}`, http.StatusCreated)
+			send(http.MethodPatch, "/api/instances/"+id, `{"name":"renamed"}`, http.StatusOK)
+			send(http.MethodPost, "/api/connection/test", `{"dsn":"`+dsn+`"}`, http.StatusOK)
+			send(http.MethodPut, "/api/settings/default", `{"instance":"`+id+`"}`, http.StatusOK)
+			send(http.MethodGet, "/api/instances", "", http.StatusOK)
 
-			read := doRequest(t, handler, http.MethodGet, "/api/instances", nil, headers)
-			if read.Code != http.StatusOK {
-				t.Errorf("%s: GET /api/instances status=%d", tc.name, read.Code)
+			var token struct {
+				ID string `json:"id"`
 			}
-			assertNoCORSHeaders(t, tc.name+": GET /api/instances", read)
+			if err := json.Unmarshal(send(http.MethodPost, "/api/tokens", `{"name":"`+tc.name+`"}`, http.StatusCreated), &token); err != nil || token.ID == "" {
+				t.Fatalf("%s: POST /api/tokens returned no id: %v", tc.name, err)
+			}
+			send(http.MethodGet, "/api/tokens", "", http.StatusOK)
+			send(http.MethodDelete, "/api/tokens/"+token.ID, "", http.StatusNoContent)
+			send(http.MethodDelete, "/api/instances/"+id, "", http.StatusNoContent)
 		}
 	})
 }
