@@ -497,6 +497,12 @@ header, never in a cookie or the query. Such a page cannot attach that header
 (the browser's preflight is refused), and cannot read the token the UI keeps for
 its own address.
 
+Keep the admin token in the UI, not in the proxy. If the proxy signs the browser
+in by its own means (SSO, basic auth, a cookie) and adds the `Authorization`
+header itself, a page on another site can make the browser send requests that
+the proxy then authorizes, and the API has no `Origin` rule left to tell them
+from the UI's own.
+
 The MCP routes (`/mcp`, `/sse`, `/message`, `/db/...`, and the same routes under
 `/t/<token>/`) do check the `Host`, as a defence against DNS rebinding: a web
 page can point its own domain at `127.0.0.1` and so send a visitor's browser to
@@ -512,8 +518,9 @@ a server on their machine, but the `Host` it sends names that domain.
 
 A proxy on the same machine connects to `serve` on a loopback address, so it has
 two ways through: send the upstream address as the `Host`, which is loopback
-(nginx does this unless told otherwise), or forward the public `Host` and name it
-in `ALLOWED_HOSTS`.
+(nginx does this for `proxy_pass http://127.0.0.1:8088;` unless told otherwise;
+through a named `upstream` block it sends the block's name instead), or forward
+the public `Host` and name it in `ALLOWED_HOSTS`.
 
 `ALLOWED_HOSTS` is a comma-separated list of host names or IP addresses, each
 with an optional port. An entry without a port matches that host on any port;
