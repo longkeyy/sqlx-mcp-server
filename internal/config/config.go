@@ -34,8 +34,8 @@ type AppConfig struct {
 	Name      string
 	Listen    string // HTTP bind address; always empty in stdio mode
 	AuthToken string
-	// AdminToken is the configured management API token, or "" to use the
-	// token file in the data directory. Only serve uses it.
+	// AdminToken is the configured management API token, or "" when the
+	// administrator signs in with a password. Only serve uses it.
 	AdminToken string
 	// AllowedHosts are the Host header values, besides loopback names, that
 	// the MCP routes of serve accept: host names or IP addresses with an
@@ -45,8 +45,14 @@ type AppConfig struct {
 	// DataDir is the cleaned --data-dir/DATA_DIR value. Parsing never touches
 	// the filesystem; call PrepareDataDir before using it.
 	DataDir string
-	// Mode is ModeStdio or ModeServe.
+	// Mode is ModeStdio, ModeServe or ModeAdmin. A ModeAdmin config carries
+	// AdminAction, PasswordStdin, AuthToken and DataDir, and nothing else.
 	Mode string
+	// AdminAction is the command of ModeAdmin: AdminResetPassword.
+	AdminAction string
+	// PasswordStdin is set by --password-stdin: reset-password reads the new
+	// password from standard input instead of removing the stored one.
+	PasswordStdin bool
 	// LegacyHTTP marks the deprecated no-subcommand HTTP startup.
 	LegacyHTTP bool
 	// ExplicitStdio is true when the stdio subcommand was given.

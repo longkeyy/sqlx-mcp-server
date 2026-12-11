@@ -128,7 +128,8 @@ func (g *Guard) refuseMCPTokenAsPassword() error {
 		return nil
 	}
 	return fmt.Errorf("admin password: the password stored in %s is AUTH_TOKEN, the access token of the MCP routes, "+
-		"so every MCP client could sign in to the management UI; change AUTH_TOKEN, or delete the file to choose a new password", g.file.path)
+		"so every MCP client could sign in to the management UI; change AUTH_TOKEN, or choose another password with: "+
+		"sql-mcp admin reset-password --password-stdin --data-dir %q", g.file.path, filepath.Dir(g.file.path))
 }
 
 // HasAdminToken reports whether ADMIN_TOKEN is configured.

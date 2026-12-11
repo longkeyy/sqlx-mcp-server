@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -63,12 +64,12 @@ func TestLogAdminAccess(t *testing.T) {
 		{name: "a password and ADMIN_TOKEN", adminToken: adminToken, addr: tcp("0.0.0.0"), prepare: passwordSet,
 			want: []string{fromTheConfig, "Admin password: set ("}, wantNot: []string{"Warning", tokenOnly}},
 		{name: "a damaged password file, on every address", addr: tcp("0.0.0.0"), prepare: write(passwordFile, "garbage\n"),
-			want: []string{"Warning: admin password: ", passwordFile, "refused until the file is fixed or deleted"}, wantNot: []string{exposed, "garbage"}},
+			want: []string{"Warning: admin password: ", passwordFile, "refused until it is fixed", "sql-mcp admin reset-password --data-dir {dir}"}, wantNot: []string{exposed, "garbage"}},
 		{name: "a directory in place of the password file", addr: tcp("127.0.0.1"), prepare: func(t *testing.T, dir string) {
 			if err := os.Mkdir(filepath.Join(dir, passwordFile), 0o700); err != nil {
 				t.Fatal(err)
 			}
-		}, want: []string{"Warning: admin password: ", passwordFile}, wantNot: []string{exposed}},
+		}, want: []string{"Warning: admin password: ", passwordFile, "sql-mcp admin reset-password --data-dir {dir}"}, wantNot: []string{exposed}},
 		{name: "the token file of an earlier version, nothing set", addr: tcp("127.0.0.1"), prepare: legacy,
 			want: []string{"Warning: ", legacyTokenName + " is not read any more and its token opens nothing: the first visitor"}, wantNot: []string{"sqladmin_"}},
 		{name: "the token file of an earlier version, a password set", addr: tcp("127.0.0.1"), prepare: both(legacy, passwordSet),
@@ -90,6 +91,7 @@ func TestLogAdminAccess(t *testing.T) {
 
 			logged := out.String()
 			for _, want := range tc.want {
+				want = strings.ReplaceAll(want, "{dir}", strconv.Quote(dir))
 				if !strings.Contains(logged, want) {
 					t.Errorf("the log lacks %q:\n%s", want, logged)
 				}

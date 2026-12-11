@@ -17,6 +17,13 @@ const (
 	ModeStdio = "stdio"
 	// ModeServe serves MCP over HTTP and SSE.
 	ModeServe = "serve"
+	// ModeAdmin runs one administrative command and exits; the command is
+	// AppConfig.AdminAction.
+	ModeAdmin = "admin"
+
+	// AdminResetPassword forgets the admin password, or replaces it when the new
+	// one is given on standard input (--password-stdin).
+	AdminResetPassword = "reset-password"
 
 	// DefaultServeListen keeps `sql-mcp serve` on loopback unless the caller
 	// explicitly opts into a wider bind address.
@@ -45,6 +52,7 @@ var ErrHelp = errors.New("help requested")
 //	sql-mcp [flags]                  stdio, or legacy HTTP when --listen/LISTEN is set
 //	sql-mcp stdio [flags]            stdio; ignores --listen and LISTEN
 //	sql-mcp serve [flags]            UI, API and MCP over HTTP; defaults to 127.0.0.1:8088
+//	sql-mcp admin reset-password [flags]  forget the admin password, or set a new one
 //	sql-mcp help | -h | --help       usage
 //
 // Flags may appear before or after the command. Parsing performs no I/O: the
@@ -63,10 +71,18 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 	flags.StringVar(&values.authToken, "auth-token", "", "Legacy MCP token with execute permission")
 	flags.StringVar(&values.adminToken, "admin-token", "", "Management API token")
 	flags.StringVar(&values.allowedHosts, "allowed-hosts", "", "Host headers the MCP routes accept besides loopback names")
+	flags.BoolVar(&values.passwordStdin, "password-stdin", false, "Read the new admin password from standard input")
 
-	mode, explicitStdio, err := parseCommand(flags, args)
+	cmd, err := parseCommand(flags, args)
 	if err != nil {
 		return nil, err
+	}
+	mode, explicitStdio := cmd.mode, cmd.explicitStdio
+	if mode == ModeAdmin && cmd.adminAction == "" {
+		return nil, fmt.Errorf("admin needs a command (%s); run \"sql-mcp help\" for usage", AdminResetPassword)
+	}
+	if values.passwordStdin && mode != ModeAdmin {
+		return nil, errors.New("--password-stdin applies only to \"sql-mcp admin reset-password\"; run \"sql-mcp help\" for usage")
 	}
 
 	explicitListen := false
@@ -86,6 +102,19 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 		AuthToken:     strings.TrimSpace(firstNonEmpty(values.authToken, env[envAuthToken])),
 		AdminToken:    strings.TrimSpace(firstNonEmpty(values.adminToken, env[envAdminToken])),
 		DataDir:       cleanPath(firstNonEmpty(values.dataDir, env[envDataDir])),
+	}
+
+	if mode == ModeAdmin {
+		// The command works on the password file alone. Nothing else is read, so
+		// that a setting that stops serve (a bad database URL, a short
+		// ADMIN_TOKEN) cannot stop the way out of a password that is forgotten.
+		return &AppConfig{
+			Mode:          ModeAdmin,
+			AdminAction:   cmd.adminAction,
+			PasswordStdin: values.passwordStdin,
+			AuthToken:     appConfig.AuthToken,
+			DataDir:       appConfig.DataDir,
+		}, nil
 	}
 
 	if mode == "" {
@@ -180,39 +209,58 @@ func ParseArgs(args []string, env map[string]string) (*AppConfig, error) {
 	return appConfig, nil
 }
 
-// parseCommand consumes an optional leading command token. The flag package
-// stops at the first positional argument, so flags both before and after the
-// command are parsed by re-running Parse on the remainder with the same
-// FlagSet. An empty mode means the legacy no-subcommand form.
-func parseCommand(flags *flag.FlagSet, args []string) (mode string, explicitStdio bool, err error) {
+// command is what the words of the command line chose.
+type command struct {
+	mode          string // "", or one of the Mode constants
+	explicitStdio bool
+	adminAction   string // the word after "admin"
+}
+
+// parseCommand consumes an optional leading command token, and for "admin" the
+// command after it. The flag package stops at the first positional argument,
+// so flags both before and after each word are parsed by re-running Parse on
+// the remainder with the same FlagSet. An empty mode means the legacy
+// no-subcommand form.
+func parseCommand(flags *flag.FlagSet, args []string) (command, error) {
+	var cmd command
 	remaining := args
 	for {
 		if err := flags.Parse(remaining); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return "", false, ErrHelp
+				return command{}, ErrHelp
 			}
-			return "", false, err
+			return command{}, err
 		}
 		if flags.NArg() == 0 {
-			return mode, explicitStdio, nil
+			return cmd, nil
 		}
-		if mode != "" {
-			return "", false, fmt.Errorf("unexpected argument %q; run \"sql-mcp help\" for usage", flags.Arg(0))
-		}
-		switch flags.Arg(0) {
-		case "stdio":
-			mode = ModeStdio
-			explicitStdio = true
-		case "serve":
-			mode = ModeServe
-		case "help":
-			return "", false, ErrHelp
+		word := flags.Arg(0)
+		switch {
+		case cmd.mode == ModeAdmin && cmd.adminAction == "":
+			if word != AdminResetPassword {
+				return command{}, fmt.Errorf("unknown admin command %q; run \"sql-mcp help\" for usage", word)
+			}
+			cmd.adminAction = word
+		case cmd.mode != "":
+			return command{}, fmt.Errorf("unexpected argument %q; run \"sql-mcp help\" for usage", word)
 		default:
-			return "", false, fmt.Errorf("unknown command %q; run \"sql-mcp help\" for usage", flags.Arg(0))
+			switch word {
+			case "stdio":
+				cmd.mode = ModeStdio
+				cmd.explicitStdio = true
+			case "serve":
+				cmd.mode = ModeServe
+			case "admin":
+				cmd.mode = ModeAdmin
+			case "help":
+				return command{}, ErrHelp
+			default:
+				return command{}, fmt.Errorf("unknown command %q; run \"sql-mcp help\" for usage", word)
+			}
 		}
 		remaining = flags.Args()[1:]
 		if len(remaining) == 0 {
-			return mode, explicitStdio, nil
+			return cmd, nil
 		}
 	}
 }
@@ -267,6 +315,8 @@ type flagValues struct {
 	authToken    string
 	adminToken   string
 	allowedHosts string
+
+	passwordStdin bool
 }
 
 func firstNonEmpty(values ...string) string {
@@ -292,6 +342,9 @@ Usage:
   sql-mcp [flags]           Run MCP over stdin/stdout (default)
   sql-mcp stdio [flags]     Run MCP over stdin/stdout; ignores LISTEN
   sql-mcp serve [flags]     Run the HTTP server: management UI, API and MCP
+  sql-mcp admin reset-password [flags]
+                            Forget the admin password, so that the next visit to the
+                            management UI chooses a new one (see --password-stdin)
   sql-mcp help              Show this help
 
 Flags:
@@ -299,12 +352,15 @@ Flags:
   --name string           Instance display name (default: DB_NAME)
   --instance string       Instance ID to serve over stdio (default: the configured or saved default)
   --listen string         HTTP listen address for serve (default: LISTEN, then %s)
-  --data-dir string       Directory for the instance and token stores (default: DATA_DIR; serve uses ./data)
+  --data-dir string       Directory for the instance and token stores and the admin password
+                          (default: DATA_DIR; serve and admin use ./data)
   --auth-token string     Legacy MCP token with execute permission (default: AUTH_TOKEN)
   --admin-token string    Management API token, 16+ visible ASCII characters (default: ADMIN_TOKEN).
                           Without one, the first visit to the management UI chooses an admin password
   --allowed-hosts string  Host headers the MCP routes accept besides loopback names, comma-separated
                           host or host:port entries (default: ALLOWED_HOSTS; see "Reverse proxy" in the README)
+  --password-stdin        With admin reset-password: instead of forgetting the password, set it to
+                          the first line of standard input (10 to 256 characters, not AUTH_TOKEN)
 Environment:
   DB_URL, DB_NAME, DB_MEMO, DEFAULT_DB
   DB_{ID}_URL, DB_{ID}_NAME, DB_{ID}_MEMO
@@ -333,5 +389,7 @@ Notes:
   a DSN, or an instance saved in the data directory.
   "sql-mcp serve" may start with no configured database; add instances in the
   UI. Unknown /db/{id} routes answer 404.
+  "sql-mcp admin reset-password" changes the files in the data directory and
+  nothing else; a running server notices at once and signs everyone out.
 `, DefaultServeListen)
 }

@@ -109,7 +109,8 @@ func logAdminAccess(logger *log.Logger, guard *adminauth.Guard, listening net.Ad
 	case state == adminauth.PasswordSet:
 		logger.Printf("Admin password: set (%s)", guard.PasswordPath())
 	case state == adminauth.PasswordUnusable:
-		logger.Printf("Warning: %v; signing in with the password is refused until the file is fixed or deleted", problem)
+		logger.Printf("Warning: %v; signing in with the password is refused until it is fixed. To forget the password, run: "+
+			"sql-mcp admin reset-password --data-dir %q", problem, filepath.Dir(guard.PasswordPath()))
 	case guard.HasAdminToken():
 		logger.Printf("Admin password: none; the management UI signs in with ADMIN_TOKEN")
 	default:

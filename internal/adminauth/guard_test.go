@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -399,6 +400,10 @@ func TestLoadRefusesAStoredPasswordThatIsTheMCPToken(t *testing.T) {
 		msg := err.Error()
 		if !strings.Contains(msg, "AUTH_TOKEN") || !strings.Contains(msg, filepath.Join(dir, PasswordFileName)) || strings.Contains(msg, token) {
 			t.Errorf("%s: error = %q; want it to name AUTH_TOKEN and the file, and not the password", name, msg)
+		}
+		// The way out is in the message, for the directory this server uses.
+		if want := "sql-mcp admin reset-password --password-stdin --data-dir " + strconv.Quote(dir); !strings.Contains(msg, want) {
+			t.Errorf("%s: error = %q; want it to say how to choose another password: %s", name, msg, want)
 		}
 	}
 
