@@ -1,0 +1,24 @@
+// How the UI shows what the API reports, kept out of the components so it can
+// be tested without a browser.
+
+// statusView describes an instance's connection state for its status icon.
+// kind is "ok", "error" or "unknown"; label is the words for the icon's
+// tooltip, or the failure to read beside it. tested is the reply of a
+// connection test just run from this page, if any; it beats the state the
+// server stored. The server's own words ("available", "unavailable",
+// "unknown") are not shown as they are.
+export function statusView(instance, tested) {
+  if (tested) {
+    return tested.ok
+      ? { kind: "ok", label: "Connected" }
+      : { kind: "error", label: tested.error || "Connection failed" };
+  }
+  switch (instance?.status) {
+    case "available":
+      return { kind: "ok", label: "Available" };
+    case "unavailable":
+      return { kind: "error", label: "Unavailable" };
+    default:
+      return { kind: "unknown", label: "Not tested" };
+  }
+}
