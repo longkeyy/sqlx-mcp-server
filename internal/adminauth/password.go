@@ -58,6 +58,10 @@ type cost struct {
 // 2 lanes): about 100 ms and 64 MiB per hash on current hardware.
 var defaultCost = cost{memory: 64 * 1024, time: 3, threads: 2}
 
+// idKey derives a key. It is argon2.IDKey; tests replace it to see where the
+// derivations run and how many run at once.
+var idKey = argon2.IDKey
+
 var (
 	// errBadHash marks a stored hash that is no argon2id hash within the
 	// limits. It is a damaged file, not a wrong password.
@@ -82,6 +86,23 @@ func checkPassword(password string) error {
 	return nil
 }
 
+// CheckPassword applies the rules for a new admin password: the length and
+// encoding checked by checkPassword, and that it is not the access token of the
+// MCP routes (mcpToken, which may be blank). Otherwise anyone holding that
+// token could sign in to the management UI with it.
+//
+// The password is compared as typed, the token without the blanks around it,
+// the way each is read.
+func CheckPassword(password, mcpToken string) error {
+	if err := checkPassword(password); err != nil {
+		return err
+	}
+	if password == strings.TrimSpace(mcpToken) {
+		return fmt.Errorf("%w: it must differ from AUTH_TOKEN, the access token of the MCP routes", errBadPassword)
+	}
+	return nil
+}
+
 // hashPassword returns the PHC string of password:
 //
 //	$argon2id$v=19$m=65536,t=3,p=2$<salt>$<key>
@@ -92,10 +113,10 @@ func hashPassword(password string, c cost) (string, error) {
 		return "", err
 	}
 	salt := make([]byte, saltBytes)
-	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("admin password: generate a salt: %w", err)
-	}
-	key := argon2.IDKey([]byte(password), salt, c.time, c.memory, c.threads, keyBytes)
+	// Read fills the salt or ends the program: it has returned no error since
+	// Go 1.24.
+	_, _ = rand.Read(salt)
+	key := idKey([]byte(password), salt, c.time, c.memory, c.threads, keyBytes)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, c.memory, c.time, c.threads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
@@ -108,7 +129,7 @@ func verifyPassword(phc, password string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	key := argon2.IDKey([]byte(password), h.salt, h.time, h.memory, h.threads, uint32(len(h.key)))
+	key := idKey([]byte(password), h.salt, h.time, h.memory, h.threads, uint32(len(h.key)))
 	return subtle.ConstantTimeCompare(key, h.key) == 1, nil
 }
 

@@ -23,6 +23,13 @@ func (c *fakeClock) Now() time.Time {
 	return c.t
 }
 
+// In makes the clock report its time in loc. The instant is the same.
+func (c *fakeClock) In(loc *time.Location) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.In(loc)
+}
+
 func (c *fakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -99,6 +106,28 @@ func TestThrottleLocksAndDoublesToACap(t *testing.T) {
 		if d := th.wait("a"); d != 0 {
 			t.Fatalf("failure %d: the lock is still %v after it ran out", freeFailures+1+i, d)
 		}
+	}
+}
+
+// fail says how long the failure it recorded locks the client, so the server
+// can log the moment a lock begins.
+func TestThrottleFailReportsTheLockItStarts(t *testing.T) {
+	clock := newFakeClock()
+	th := newTestThrottle(clock)
+	for i := 1; i <= freeFailures; i++ {
+		if lock := th.fail("a"); lock != 0 {
+			t.Fatalf("failure %d locks for %v; the first %d are free", i, lock, freeFailures)
+		}
+	}
+	if lock := th.fail("a"); lock != time.Second {
+		t.Fatalf("the sixth failure locks for %v, want 1s", lock)
+	}
+	if lock := th.fail("a"); lock != 0 {
+		t.Fatalf("a failure during the lock reports a lock of %v", lock)
+	}
+	clock.Advance(time.Second)
+	if lock := th.fail("a"); lock != 2*time.Second {
+		t.Fatalf("the next failure locks for %v, want 2s", lock)
 	}
 }
 

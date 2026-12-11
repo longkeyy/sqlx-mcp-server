@@ -332,3 +332,57 @@ func waitForWaiting(t *testing.T, s *slot, n int) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestCheckPasswordRefusesTheMCPToken(t *testing.T) {
+	// Without a token to compare with, or with another one, only the rules of
+	// checkPassword apply.
+	for _, mcp := range []string{"", "  ", otherPassword, mcpToken} {
+		if err := CheckPassword(goodPassword, mcp); err != nil {
+			t.Errorf("CheckPassword(good, %q) = %v", mcp, err)
+		}
+	}
+
+	// A token of the MCP routes is no password, however it is spelled in the
+	// configuration.
+	for _, mcp := range []string{mcpToken, "  " + mcpToken + "\n"} {
+		err := CheckPassword(mcpToken, mcp)
+		if !errors.Is(err, errBadPassword) {
+			t.Errorf("CheckPassword(token, %q) = %v, want errBadPassword", mcp, err)
+			continue
+		}
+		if strings.Contains(err.Error(), mcpToken) {
+			t.Errorf("the message repeats the token: %v", err)
+		}
+		if !strings.Contains(err.Error(), "AUTH_TOKEN") {
+			t.Errorf("the message does not name AUTH_TOKEN: %v", err)
+		}
+	}
+
+	// Only the same string is refused: a password that merely contains the
+	// token, or has a blank around it, is a different one.
+	for _, password := range []string{mcpToken + " ", " " + mcpToken, mcpToken + "x", strings.ToUpper(mcpToken)} {
+		if err := CheckPassword(password, mcpToken); err != nil {
+			t.Errorf("CheckPassword(%q, token) = %v, want ok", password, err)
+		}
+	}
+
+	// The rules of checkPassword still apply when there is a token.
+	if err := CheckPassword("short", mcpToken); !errors.Is(err, errBadPassword) {
+		t.Errorf("CheckPassword(short, token) = %v, want errBadPassword", err)
+	}
+}
+
+func TestSlotRefusesARequestThatIsOverAlready(t *testing.T) {
+	slot := newSlot(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := slot.acquire(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("acquire with a cancelled context = %v; want context.Canceled", err)
+	}
+	// It took nothing: the slot is free for the next request.
+	release, err := slot.acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire after the refused one: %v", err)
+	}
+	release()
+}

@@ -82,10 +82,10 @@ func (t *throttle) wait(key string) time.Duration {
 	return max(element.Value.(*client).until.Sub(t.now()), 0)
 }
 
-// fail records a wrong password. A failure that comes while the client is
-// locked, from a request that was already on its way when the lock began,
-// changes nothing.
-func (t *throttle) fail(key string) {
+// fail records a wrong password and returns the lock it starts, or zero. A
+// failure that comes while the client is locked, from a request that was
+// already on its way when the lock began, changes nothing.
+func (t *throttle) fail(key string) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	element, ok := t.clients[key]
@@ -104,12 +104,15 @@ func (t *throttle) fail(key string) {
 	c := element.Value.(*client)
 	now := t.now()
 	if now.Before(c.until) {
-		return
+		return 0
 	}
 	c.failures++
-	if c.failures > freeFailures {
-		c.until = now.Add(lockFor(c.failures))
+	if c.failures <= freeFailures {
+		return 0
 	}
+	lock := lockFor(c.failures)
+	c.until = now.Add(lock)
+	return lock
 }
 
 // succeed forgets the client's failures.
