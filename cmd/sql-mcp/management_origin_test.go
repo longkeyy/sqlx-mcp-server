@@ -33,6 +33,12 @@ func assertNoCORSHeaders(t *testing.T, label string, resp *httptest.ResponseReco
 // own origin, and the browser's preflight for a request that carries it gets no
 // permission. A rule on Origin would add nothing, and it would refuse the UI
 // behind a TLS-terminating proxy.
+//
+// All of this rests on the token being read from the Authorization header
+// alone. Should the API ever accept it from a cookie, or accept any other
+// credential a browser attaches by itself, these tests are no longer enough:
+// a defence against cross-site writes (a rule on Origin, or a CSRF token) has
+// to come back with it.
 func TestManagementAPIIsClosedToOtherSitesByTheAdminToken(t *testing.T) {
 	handler := newTestManagedHandler(t, "")
 	dsn := sqliteDSN(t, "origin-marker")
