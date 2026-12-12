@@ -106,18 +106,46 @@ async function noTooltip(page, where) {
   await expect(page.locator(".ant-tooltip:visible"), where).toHaveCount(0);
 }
 
+// swallowDisabledMouse makes the page behave like a browser that tells nobody
+// about the mouse over a disabled control, itself and what is around it
+// alike. Which events a disabled button gets is left to the browser: Chromium
+// and WebKit deliver pointer events to it, so a tooltip that listens to the
+// button itself would pass here without being any use in a browser that does
+// not. Anything aimed at a disabled button, or at something inside one, is
+// stopped before the page hears it.
+function swallowDisabledMouse() {
+  const stop = (event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest("button:disabled"))
+      event.stopImmediatePropagation();
+  };
+  for (const type of [
+    "mouseover",
+    "mouseout",
+    "mouseenter",
+    "mouseleave",
+    "mousemove",
+    "pointerover",
+    "pointerout",
+    "pointerenter",
+    "pointerleave",
+    "pointermove",
+  ])
+    window.addEventListener(type, stop, true);
+}
+
 // expectIconButton checks one icon button: it has the name, shows no words,
 // holds one icon, and its name appears as a tooltip while the pointer is over
-// it. A disabled button hears no mouse, so the pointer goes to the span antd
-// puts around it, which is where a user's pointer lands too.
+// it. The pointer goes to the button itself, disabled or not, where a user's
+// pointer lands; a disabled button hears nothing (see swallowDisabledMouse),
+// so its tooltip has to come from the element around it, and the pointer is
+// let through to that element, so force skips only the check that the
+// button itself is what receives it.
 async function expectIconButton(page, button, name) {
   await expect(button, `${name}: name`).toHaveAccessibleName(name);
   await expect(button, `${name}: no words`).toHaveText("");
   await expect(button.locator(".anticon"), `${name}: icon`).toHaveCount(1);
-  const target = (await button.isDisabled())
-    ? button.locator("xpath=..")
-    : button;
-  await target.hover();
+  await button.hover({ force: await button.isDisabled() });
   await expectShown(page, name);
   await page.mouse.move(0, 0);
   await expect(tooltip(page, name), `${name}: tooltip closes`).toBeHidden();
@@ -153,6 +181,7 @@ async function closeDialog(page) {
 
 const open = async (page, options) => {
   await mockApi(page, options);
+  await page.addInitScript(swallowDisabledMouse);
   await page.goto(process.env.BASE_URL);
 };
 
@@ -350,6 +379,29 @@ test("an instance set up outside the UI cannot be edited or deleted", async ({
     const button = row.getByTestId(id);
     await expect(button).toBeDisabled();
     await expectIconButton(page, button, name);
+  }
+});
+
+// What a disabled button hears is left to the browser, so its tooltip comes
+// from an element around it. That element must not change how the row looks.
+test("a disabled icon button sits where an enabled one does and shows its cursor", async ({
+  page,
+}) => {
+  await open(page);
+  const row = page.getByTestId("instance-row-ext");
+  await expect(row).toBeVisible();
+  const enabled = await row.getByTestId("instance-browse").boundingBox();
+  for (const id of ["instance-edit", "instance-delete"]) {
+    const box = await row.getByTestId(id).boundingBox();
+    expect(box.y, `${id}: top`).toBe(enabled.y);
+    expect(box.width, `${id}: width`).toBe(enabled.width);
+    expect(box.height, `${id}: height`).toBe(enabled.height);
+    // Whatever is under the pointer there tells the user it is not available.
+    const cursor = await page.evaluate(
+      ([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor,
+      [box.x + box.width / 2, box.y + box.height / 2],
+    );
+    expect(cursor, `${id}: cursor`).toBe("not-allowed");
   }
 });
 

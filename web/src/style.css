@@ -113,6 +113,17 @@ h2 > .anticon:first-child {
   border-color: #1677ff;
   background: #e6f4ff;
 }
+/* A disabled button gets no mouse in some browsers, so its tooltip listens to
+   this span (see IconButton). The button lets the pointer through to it, and
+   the span shows the cursor the button would. */
+.icon-button-disabled {
+  display: inline-block;
+  vertical-align: top;
+  cursor: not-allowed;
+}
+.icon-button-disabled > .ant-btn {
+  pointer-events: none;
+}
 .instance-failure {
   max-width: 100%;
   overflow-wrap: anywhere;
