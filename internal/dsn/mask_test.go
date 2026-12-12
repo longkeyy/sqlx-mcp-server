@@ -131,6 +131,14 @@ func TestRedactErrorScrubsEncodedPassword(t *testing.T) {
 	}
 }
 
+func TestRedactErrorDecodesOnlyUserinfo(t *testing.T) {
+	const raw = "postgres://alice:old+value%2f@db/app@org"
+	cause := errors.New("rejected old+value/ and old+value%2f")
+	if got := RedactError(cause, raw).Error(); got != "rejected *** and ***" {
+		t.Error("a credential survived because of a literal plus or a path containing @")
+	}
+}
+
 func TestRedactErrorReturnsOriginalWhenNothingToScrub(t *testing.T) {
 	cause := errors.New("connection refused")
 	if got := RedactError(cause, "postgres://alice:s3cr3t@prod.example:5432/app"); got != cause {

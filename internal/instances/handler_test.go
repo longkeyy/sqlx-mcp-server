@@ -355,7 +355,7 @@ func TestSanitizeMessage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sanitizeMessage(tc.input, dsn)
+			got := sanitizeMessage(tc.input)
 			for _, s := range tc.secret {
 				if strings.Contains(got, s) {
 					t.Fatalf("sanitized message still contains %q: %s", s, got)
@@ -370,10 +370,10 @@ func TestSanitizeMessage(t *testing.T) {
 	}
 
 	long := strings.Repeat("x", 5000)
-	if got := sanitizeMessage(long, ""); len(got) > 400 {
+	if got := sanitizeMessage(long); len(got) > 400 {
 		t.Fatalf("sanitized message too long: %d bytes", len(got))
 	}
-	if got := sanitizeMessage("   ", ""); got == "" {
+	if got := sanitizeMessage("   "); got == "" {
 		t.Fatal("empty message should fall back to a generic description")
 	}
 }

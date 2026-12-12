@@ -149,8 +149,12 @@ func secretsFor(raw string) []string {
 	}
 
 	secrets := []string{raw}
-	if password := userinfoPassword(raw); password != "" {
-		secrets = append(secrets, password, url.QueryEscape(password), url.PathEscape(password))
+	if encoded := userinfoPassword(raw); encoded != "" {
+		secrets = append(secrets, encoded)
+		// Unlike a query value, a literal '+' in userinfo is not a space.
+		if password, err := url.PathUnescape(encoded); err == nil {
+			secrets = append(secrets, password, url.QueryEscape(password), url.PathEscape(password))
+		}
 	}
 	if _, rest, hasScheme := strings.Cut(raw, "://"); hasScheme {
 		if _, query, hasQuery := strings.Cut(rest, "?"); hasQuery {
@@ -186,26 +190,18 @@ func secretsFor(raw string) []string {
 	return filtered
 }
 
-// userinfoPassword extracts the decoded password from a DSN, or "" when it has
-// none. It mirrors the split used by Mask so both agree on the userinfo range.
+// userinfoPassword extracts the password as written. A URL path may itself
+// contain '@'; only the authority can contain user information.
 func userinfoPassword(raw string) string {
 	_, rest, hasScheme := strings.Cut(raw, "://")
 	if !hasScheme {
 		rest = raw
+	} else if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
 	}
-	base, _, _ := strings.Cut(rest, "?")
-	at := strings.LastIndex(base, "@")
-	if at < 0 {
-		return ""
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		_, password, _ := strings.Cut(rest[:at], ":")
+		return password
 	}
-	userinfo := base[:at]
-	colon := strings.Index(userinfo, ":")
-	if colon < 0 {
-		return ""
-	}
-	password := userinfo[colon+1:]
-	if decoded, err := url.QueryUnescape(password); err == nil {
-		return decoded
-	}
-	return password
+	return ""
 }

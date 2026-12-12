@@ -152,8 +152,9 @@ in the returned `dsn` and send the resulting connection in the PATCH body:
 
 A network DSN with a literal `#` or a `;` in the query cannot be prefilled.
 If the server cannot combine two DSNs, it returns 400 and changes nothing.
-External instances return 403 on all three routes. Both draft test routes
-redact the password and recognized credential values from driver errors.
+External instances return 403 on all three routes. The saved-instance test
+and both draft tests redact passwords and recognized credential values from
+driver errors before returning or recording the result.
 
 **Check the destination before testing.** Changing the host does not disable
 password reuse. An admin can send the stored password to another host by

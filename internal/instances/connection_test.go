@@ -491,6 +491,52 @@ func TestDraftTestUsesTheSavedSecrets(t *testing.T) {
 	checkNoSecret(t, "draft test", body, "SECRET-TOKEN")
 }
 
+func TestEditResponseRedactsPreviouslyRecordedErrors(t *testing.T) {
+	m, _ := openTestManager(t)
+	const saved = "postgres://alice@db/app?token=stored-value"
+	mustCreate(t, m, "alpha", saved)
+	if err := m.recordStatus(context.Background(), "alpha", saved, false, "authentication failed: stored-value"); err != nil {
+		t.Fatal(err)
+	}
+	code, body := call(t, m, http.MethodPatch, "/api/instances/alpha", `{"name":"renamed"}`)
+	if code != http.StatusOK || !strings.Contains(body, "authentication failed") || strings.Contains(body, "stored-value") {
+		t.Error("edit response should redact a credential in a previously recorded error")
+	}
+}
+
+// Reopening an edited instance switches Test from the draft route to the
+// saved-instance route. Neither the response nor status may reveal a value
+// carried forward by the edit.
+func TestRetestingAnEditKeepsCarriedCredentialsPrivate(t *testing.T) {
+	pg := startFakePostgres(t)
+	m, _ := openTestManager(t)
+	mustCreate(t, m, "alpha", "postgres://admin@db/app?sslmode=disable&password+=saved-pw&token=saved-token")
+	const path = "/api/instances/alpha"
+	view := getConnection(t, m, path+"/connection")
+	draft := strings.Replace(view.DSN, "@db/", "@"+pg.addr+"/", 1)
+	if code, _ := call(t, m, http.MethodPatch, path, `{"dsn":`+strconv.Quote(draft)+`,"keep_secrets":true}`); code != http.StatusOK {
+		t.Fatalf("edit failed with %d", code)
+	}
+	code, body := call(t, m, http.MethodPost, path+"/test", `{}`)
+	if code != http.StatusOK || !strings.Contains(body, "authentication failed") {
+		t.Fatal("expected the test server's error")
+	}
+	login := pg.nextLogin(t)
+	_, status := call(t, m, http.MethodGet, path, "")
+	record, err := m.get(context.Background(), "alpha")
+	if err != nil || !strings.Contains(record.StatusError, "authentication failed") {
+		t.Fatal("missing recorded status after a saved instance test")
+	}
+	for key, value := range map[string]string{"password": "saved-pw", "token": "saved-token"} {
+		if login[key] != value {
+			t.Errorf("%s was not carried over", key)
+		}
+		if strings.Contains(body, value) || strings.Contains(status, value) || strings.Contains(record.StatusError, value) {
+			t.Errorf("%s appeared in the saved test response or status", key)
+		}
+	}
+}
+
 // The test of a connection that is not saved hides every secret it sends, as
 // the test of an edit does.
 func TestPreviewTestHidesEverySecretItSends(t *testing.T) {

@@ -383,15 +383,15 @@ func newInstanceView(rec record) instanceView {
 		Dialect:      dialect,
 		Source:       sourceManaged,
 		Status:       rec.Status,
-		LastError:    sanitizeMessage(rec.StatusError, ""),
 		IsDefault:    rec.IsDefault,
 		MaxOpenConns: rec.MaxOpenConns,
 		MaxIdleConns: rec.MaxIdleConns,
 		CreatedAt:    formatUnix(rec.CreatedAt),
 		UpdatedAt:    formatUnix(rec.UpdatedAt),
 	}
-	if rec.Status == statusUnknown && rec.StatusError == "" {
-		view.LastError = ""
+	if rec.StatusError != "" {
+		// Records written by older versions may use narrower redaction rules.
+		view.LastError = probeMessage(errors.New(rec.StatusError), rec.DSN)
 	}
 	if rec.TestedAt > 0 {
 		view.TestedAt = formatUnix(rec.TestedAt)

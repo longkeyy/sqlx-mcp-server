@@ -54,7 +54,7 @@ func (m *Manager) serveTest(w http.ResponseWriter, r *http.Request, id string) {
 	ok := probeErr == nil
 	message := ""
 	if !ok {
-		message = sanitizeMessage(probeErr.Error(), rec.DSN)
+		message = probeMessage(probeErr, rec.DSN)
 	}
 
 	// Persist the outcome even when the caller disconnected: the status is
@@ -163,10 +163,15 @@ var (
 	spacePattern          = regexp.MustCompile(`\s+`)
 )
 
-// sanitizeMessage turns a raw driver error into a short, single-line message
-// that is safe to return over HTTP. rawDSN supplies the credential values to
-// scrub, but is never echoed itself.
-func sanitizeMessage(message, rawDSN string) string {
+// probeMessage scrubs driver errors before either returning or recording them.
+// Use the same credential names as the Edit view, including query options.
+func probeMessage(err error, rawDSN string) string {
+	return sanitizeMessage(dsn.RedactError(err, rawDSN).Error())
+}
+
+// sanitizeMessage formats a redacted error and masks credential-shaped text
+// even when the driver used a different connection string.
+func sanitizeMessage(message string) string {
 	clean := spacePattern.ReplaceAllString(strings.TrimSpace(message), " ")
 	if clean == "" {
 		return "connection failed"
@@ -174,49 +179,7 @@ func sanitizeMessage(message, rawDSN string) string {
 	clean = urlUserInfoPattern.ReplaceAllString(clean, "$1:***@")
 	clean = driverUserInfoPattern.ReplaceAllString(clean, "$1:***@$2(")
 	clean = maskKeyValue.ReplaceAllString(clean, "$1=***")
-	for _, secret := range dsnSecrets(rawDSN) {
-		forms := []string{secret, url.QueryEscape(secret), url.PathEscape(secret)}
-		for _, form := range forms {
-			if len(form) >= 3 {
-				clean = strings.ReplaceAll(clean, form, "***")
-			}
-		}
-	}
 	return truncateMessage(clean)
-}
-
-// dsnSecrets collects the credential values that may appear verbatim in a
-// driver error for this DSN.
-func dsnSecrets(rawDSN string) []string {
-	rawDSN = strings.TrimSpace(rawDSN)
-	if rawDSN == "" {
-		return nil
-	}
-	var out []string
-	add := func(v string) {
-		if v == "" {
-			return
-		}
-		for _, existing := range out {
-			if existing == v {
-				return
-			}
-		}
-		out = append(out, v)
-	}
-	if u, err := url.Parse(rawDSN); err == nil {
-		if u.User != nil {
-			if pw, ok := u.User.Password(); ok {
-				add(pw)
-			}
-		}
-		for _, key := range []string{"password", "passwd", "pwd"} {
-			for _, v := range u.Query()[key] {
-				add(v)
-			}
-		}
-	}
-	return out
 }
 
 // truncateMessage bounds a sanitized message without splitting a rune.
@@ -305,7 +268,7 @@ func (m *Manager) probeDraft(w http.ResponseWriter, r *http.Request, value strin
 		Error     string `json:"error,omitempty"`
 	}{OK: err == nil, LatencyMS: time.Since(start).Milliseconds()}
 	if err != nil {
-		response.Error = sanitizeMessage(dsn.RedactError(err, value).Error(), value)
+		response.Error = probeMessage(err, value)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

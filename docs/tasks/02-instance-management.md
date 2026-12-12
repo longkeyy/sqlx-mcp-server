@@ -154,10 +154,10 @@ sqlite_master`) → close. It never mutates the user's schema or data.
   bytes. Original driver errors are never logged with the DSN attached.
 
 `POST /api/connection/test` and `POST /api/instances/{id}/connection/test`
-run the same probe for a DSN that is not saved, and record nothing. Their
-errors also go through `dsn.RedactError`, which removes the value of every
-credential parameter (see `sensitiveQueryParams` in `internal/dsn`), not only
-the password.
+run the same probe for a DSN that is not saved, and record nothing. All three
+routes use `dsn.RedactError` before formatting driver errors. The saved test
+records only the sanitized message. The API also redacts previously recorded
+errors against the current DSN before returning `last_error`.
 
 ## Security
 
