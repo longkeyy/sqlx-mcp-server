@@ -26,6 +26,17 @@ Words stay where they are the information: headings, field labels, names, IDs, n
 
 The status icons differ in shape as well as colour. Each icon colour keeps at least 3:1 against white, against `#fafafa` (antd's hovered table row) and against the page background `#f4f6fa` (WCAG 1.4.11): `web/src/iconColors.test.mjs` reads the colours from `web/src/style.css`, so `npm test`, and with it CI, fails on a fainter one. The page you are on in the header is marked by a bar under its icon, and by a thicker bottom border where the browser forces its own colours (`forced-colors`) and drops shadows, not by colour alone. `data-testid`, `data-status` and `data-default` do not depend on the icons. `web/tests/icons.spec.mjs` checks the names, the tooltips (shown by hovering and by Tab, hidden by leaving and by Escape, not left showing by a click or by a dialog closing, and kept for disabled buttons), the marker of the current page and that no button is nameless.
 
+## Schema browsing
+
+Selecting a table or view clears the previous details immediately and shows
+`Loading metadata…`. The result or a safe error is displayed in the schema
+panel. Switching objects, instances or pages discards stale replies, including
+stale failures. Table groups still expand through their `group_id` rather than
+being described as real tables.
+
+PostgreSQL structure is read from the normal system catalogs using the configured
+role. Reading metadata does not require permission to select the table's data.
+
 ## Connection form
 
 Choose a database type to use its default port, then enter host, credentials and database. SQLite offers a server file path or ephemeral memory database. Pasting a URL-style DSN populates the fields; extra query parameters are retained. Fields and the plaintext DSN stay synchronized automatically; there is no separate generation step. Credentials and database path components are percent-encoded. Blank instance names receive type/user/port/random suffix, or SQLite filename/suffix. A stable random ID is populated and can be edited only before creation.

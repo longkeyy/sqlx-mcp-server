@@ -135,6 +135,13 @@ function App() {
   }
   const savingRef = useRef(false);
   const [saving, savingState] = S(false);
+  const metadataTurn = useRef(0);
+  const [metadata, setMetadata] = S({ loading: false, error: "" });
+  function clearMetadata() {
+    metadataTurn.current++;
+    setMetadata({ loading: false, error: "" });
+    CL(null);
+  }
   const testTurns = useRef(new Map());
   function discardTest(id) {
     testTurns.current.delete(id);
@@ -209,7 +216,7 @@ function App() {
     B(null);
     O([]);
     C("");
-    CL(null);
+    clearMetadata();
     Q(null);
     run(start);
   }
@@ -252,7 +259,7 @@ function App() {
       cancelEditLoad();
       V(location.pathname === "/tokens" ? "tokens" : "instances");
       B(null);
-      CL(null);
+      clearMetadata();
       Q(null);
       F(null);
       X(null);
@@ -265,21 +272,49 @@ function App() {
     cancelEditLoad();
     V(v);
     B(null);
-    CL(null);
+    clearMetadata();
     Q(null);
     history.pushState({}, "", "/" + v);
   }
   async function listing(id, cur = "", group = "") {
+    clearMetadata();
+    const turn = metadataTurn.current;
     const p = new URLSearchParams({ page_size: "1000" });
     if (cur) p.set("cursor", cur);
     if (group) p.set("group_id", group);
-    const d = await api(
-      "/instances/" + encodeURIComponent(id) + "/objects?" + p,
-    );
-    B({ id, group });
-    O(d.objects || []);
-    C(d.next_cursor || "");
-    CL(null);
+    try {
+      const d = await api(
+        "/instances/" + encodeURIComponent(id) + "/objects?" + p,
+      );
+      if (turn !== metadataTurn.current) return;
+      B({ id, group });
+      O(d.objects || []);
+      C(d.next_cursor || "");
+    } catch (e) {
+      if (turn === metadataTurn.current) throw e;
+    }
+  }
+  async function describeObject(o) {
+    if (o.kind === "table_group") return listing(browse.id, "", o.group_id);
+    clearMetadata();
+    const turn = metadataTurn.current;
+    setMetadata({ loading: true, error: "" });
+    try {
+      const d = await api(
+        "/instances/" + encodeURIComponent(browse.id) + "/objects/describe?" +
+        new URLSearchParams({
+          object_name: o.schema ? `${o.schema}.${o.name}` : o.name,
+          object_type: o.type || "table",
+        }),
+      );
+      if (turn !== metadataTurn.current) return;
+      CL(d);
+      setMetadata({ loading: false, error: "" });
+    } catch (e) {
+      if (turn !== metadataTurn.current || e instanceof SignedOut) return;
+      setMetadata({ loading: false, error: e.message });
+      if (e instanceof AuthRequired) throw e;
+    }
   }
   return (
     <main>
@@ -441,25 +476,7 @@ function App() {
                   key={n}
                   data-testid={"table-row-" + o.name}
                   icon={<ObjectIcon kind={o.kind} type={o.type} />}
-                  onClick={() =>
-                    run(async () => {
-                      if (o.kind === "table_group")
-                        return listing(browse.id, "", o.group_id);
-                      CL(
-                        await api(
-                          "/instances/" +
-                            browse.id +
-                            "/objects/describe?" +
-                            new URLSearchParams({
-                              object_name: o.schema
-                                ? `${o.schema}.${o.name}`
-                                : o.name,
-                              object_type: o.type || "table",
-                            }),
-                        ),
-                      );
-                    })
-                  }
+                  onClick={() => run(() => describeObject(o))}
                 >
                   {o.kind === "table_group"
                     ? o.prefix + " (possible shards: " + o.member_count + ")"
@@ -477,6 +494,12 @@ function App() {
                     run(() => listing(browse.id, cursor, browse.group))
                   }
                 />
+              )}
+              {metadata.loading && (
+                <p data-testid="metadata-progress" role="status">Loading metadata…</p>
+              )}
+              {metadata.error && (
+                <Alert data-testid="metadata-error" type="error" showIcon message={metadata.error} />
               )}
               {columns && (
                 <pre data-testid="table-columns">
@@ -598,7 +621,13 @@ function App() {
                 } else {
                   const { path, method, body } = saveRequest(form);
                   await api(path, method, body);
-                  if (form.edit && isDirty(form)) discardTest(form.id);
+                  if (form.edit && isDirty(form)) {
+                    discardTest(form.id);
+                    if (browse?.id === form.id) {
+                      clearMetadata();
+                      B(null);
+                    }
+                  }
                 }
                 F(null);
                 await load();
@@ -720,6 +749,7 @@ function App() {
                 if (del.instance) discardTest(del.path.split("/").pop());
                 X(null);
                 Q(null);
+                clearMetadata();
                 B(null);
                 await load();
               })
