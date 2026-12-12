@@ -560,9 +560,10 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 		rows, err := a.db.QueryContext(ctx, `
 			SELECT a.attname AS name,
 			       pg_catalog.format_type(a.atttypid, a.atttypmod) AS type,
-			       CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS nullable,
-			       pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_value
+			       CASE WHEN a.attnotnull OR t.typnotnull THEN 'NO' ELSE 'YES' END AS nullable,
+			       CASE WHEN a.attgenerated = '' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) END AS default_value
 			FROM pg_catalog.pg_attribute a
+			JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
 			JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 			LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum

@@ -120,7 +120,8 @@ cursors are invalidated by changes to matching metadata or filter options.
 PostgreSQL table descriptions read the system catalogs with the instance's own
 role. They do not require `SELECT` on the table data: `information_schema.columns`
 filters by data privileges and can hide columns that the catalog exposes normally.
-No privileges are granted and no business rows are read. Metadata failures use
+Domain NOT NULL constraints are preserved and generated expressions are not
+reported as defaults. No privileges are granted and no business rows are read. Metadata failures use
 fixed diagnostic messages rather than returning raw database errors.
 
 The opt-in PostgreSQL HTTP acceptance test uses a disposable cluster only. Create

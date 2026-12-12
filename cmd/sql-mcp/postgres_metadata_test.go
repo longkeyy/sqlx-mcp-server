@@ -83,6 +83,18 @@ func TestManagedPostgresListDescribe(t *testing.T) {
 			if !strings.Contains(fmt.Sprint(quoted), "report_id") {
 				t.Fatal("quoted table did not keep its literal dot")
 			}
+			var advanced struct {
+				Columns []struct {
+					Name     string
+					Nullable string
+					Default  any `json:"default_value"`
+				}
+			}
+			q = url.Values{"object_name": {"public.advanced_meta"}, "object_type": {"table"}}
+			decodeAPIResponse(t, h, path+"/describe?"+q.Encode(), &advanced)
+			if len(advanced.Columns) != 3 || advanced.Columns[0].Nullable != "NO" || advanced.Columns[1].Default == nil || advanced.Columns[2].Default != nil {
+				t.Error("domain nullability or generated/default expression was misreported")
+			}
 		})
 	}
 }

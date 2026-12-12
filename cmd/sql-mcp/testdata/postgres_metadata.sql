@@ -18,6 +18,12 @@ ALTER TABLE sales.items ADD COLUMN dropped text;
 ALTER TABLE sales.items DROP COLUMN dropped;
 CREATE TABLE sales."Report.Items" (report_id integer PRIMARY KEY, name text);
 CREATE VIEW sales.summary AS SELECT sales_id, status FROM sales.items;
+CREATE DOMAIN public.required_int AS integer NOT NULL;
+CREATE TABLE public.advanced_meta (
+    id public.required_int,
+    base integer DEFAULT 3,
+    computed integer GENERATED ALWAYS AS (base * 2) STORED
+);
 GRANT USAGE ON SCHEMA public, sales TO reader, usage_only, partial_access;
 GRANT SELECT ON ALL TABLES IN SCHEMA public, sales TO reader;
 GRANT SELECT (sales_id) ON sales.items TO partial_access;
