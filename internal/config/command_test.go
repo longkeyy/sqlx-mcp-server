@@ -285,16 +285,17 @@ func TestUsageMentionsCommandsAndRoutes(t *testing.T) {
 	var out strings.Builder
 	Usage(&out)
 	text := out.String()
-	for _, want := range []string{"sql-mcp serve", "sql-mcp stdio", "--data-dir", "--instance", "/healthz", "/mcp", "/sse", "/message", "/db/{id}/mcp", "/api/", "unified gateway", DefaultServeListen, "--admin-token", "ADMIN_TOKEN", "<data-dir>/admin-token"} {
+	for _, want := range []string{"sql-mcp serve", "sql-mcp stdio", "--data-dir", "--instance", "/healthz", "/mcp", "/sse", "/message", "/db/{id}/mcp", "/api/", "unified gateway", DefaultServeListen, "--admin-token", "ADMIN_TOKEN", "admin password"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("usage text is missing %q", want)
 		}
 	}
 	// serve no longer binds /mcp to a default instance or answers 503 when no
-	// database is configured; the help must not promise either.
-	for _, stale := range []string{"(default instance)", "answer 503"} {
+	// database is configured, and it no longer generates an admin token file
+	// (the first visitor chooses a password); the help must not promise any of it.
+	for _, stale := range []string{"(default instance)", "answer 503", "<data-dir>/admin-token", "serve creates"} {
 		if strings.Contains(text, stale) {
-			t.Fatalf("usage text still describes the removed static serve: %q", stale)
+			t.Fatalf("usage text still describes what serve no longer does: %q", stale)
 		}
 	}
 }
@@ -325,5 +326,139 @@ func TestCommandModesWithLegacyConfiguration(t *testing.T) {
 	_, err = ParseArgs([]string{"serve"}, map[string]string{"DEFAULT_DATABASE": "missing"})
 	if err == nil {
 		t.Fatal("legacy default must not silently disappear in an empty managed configuration")
+	}
+}
+
+func TestParseArgsAdminResetPassword(t *testing.T) {
+	cfg, err := ParseArgs([]string{"admin", "reset-password"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mode != ModeAdmin || cfg.AdminAction != AdminResetPassword {
+		t.Fatalf("mode=%q action=%q, want admin reset-password", cfg.Mode, cfg.AdminAction)
+	}
+	if cfg.PasswordStdin {
+		t.Fatal("the password is read from standard input only when asked")
+	}
+	if cfg.Listen != "" || cfg.LegacyHTTP || cfg.ExplicitStdio || len(cfg.Notices) != 0 {
+		t.Fatalf("an admin command opens no listener and has nothing to announce: %+v", cfg)
+	}
+}
+
+func TestParseArgsAdminFlagsMayComeBeforeOrAfterEitherWord(t *testing.T) {
+	for _, args := range [][]string{
+		{"admin", "reset-password", "--password-stdin", "--data-dir", "/tmp/data"},
+		{"--data-dir", "/tmp/data", "admin", "--password-stdin", "reset-password"},
+		{"--password-stdin", "admin", "reset-password", "--data-dir", "/tmp/data"},
+		{"admin", "--data-dir", "/tmp/data", "reset-password", "--password-stdin"},
+	} {
+		cfg, err := ParseArgs(args, nil)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if cfg.Mode != ModeAdmin || cfg.AdminAction != AdminResetPassword || !cfg.PasswordStdin || cfg.DataDir != "/tmp/data" {
+			t.Fatalf("%v: mode=%q action=%q stdin=%v dataDir=%q", args, cfg.Mode, cfg.AdminAction, cfg.PasswordStdin, cfg.DataDir)
+		}
+	}
+}
+
+// The command needs where the password is kept and the MCP token it must not
+// repeat, and nothing else.
+func TestParseArgsAdminReadsTheDataDirAndTheMCPToken(t *testing.T) {
+	env := map[string]string{envDataDir: "/srv/sqlx/./data/", envAuthToken: "  mcp-token-from-env  "}
+	cfg, err := ParseArgs([]string{"admin", "reset-password"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DataDir != "/srv/sqlx/data" || cfg.AuthToken != "mcp-token-from-env" {
+		t.Fatalf("dataDir=%q authToken=%q", cfg.DataDir, cfg.AuthToken)
+	}
+
+	cfg, err = ParseArgs([]string{"admin", "reset-password", "--data-dir", "/other", "--auth-token", "flag-token"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DataDir != "/other" || cfg.AuthToken != "flag-token" {
+		t.Fatalf("the flags must win: dataDir=%q authToken=%q", cfg.DataDir, cfg.AuthToken)
+	}
+}
+
+// Forgetting the password is what an operator does when the server will not
+// start or cannot be signed in to, so a setting that stops serve must not stop it.
+func TestParseArgsAdminIsNotStoppedByTheSettingsOfServe(t *testing.T) {
+	env := map[string]string{
+		envAdminToken:      "short",
+		envAllowedHosts:    "not a host!",
+		envDefaultDatabase: "missing",
+		"DB_BROKEN_URL":    "::not a url::",
+		envListen:          "nonsense",
+	}
+	if _, err := ParseArgs([]string{"serve"}, env); err == nil {
+		t.Fatal("the environment of this test must stop serve, or it proves nothing")
+	}
+	cfg, err := ParseArgs([]string{"admin", "reset-password", "--admin-token", "short", "--dsn", "::bad::"}, env)
+	if err != nil {
+		t.Fatalf("admin reset-password: %v", err)
+	}
+	if len(cfg.Databases) != 0 || cfg.DSN != "" {
+		t.Fatalf("databases are not read: %+v", cfg)
+	}
+}
+
+func TestParseArgsAdminNeedsOneKnownCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"admin"}, "reset-password"},
+		{[]string{"admin", "--password-stdin"}, "reset-password"},
+		{[]string{"admin", "bogus"}, `unknown admin command "bogus"`},
+		{[]string{"admin", "admin"}, `unknown admin command "admin"`},
+		{[]string{"admin", "reset-password", "extra"}, `unexpected argument "extra"`},
+		{[]string{"admin", "reset-password", "reset-password"}, `unexpected argument "reset-password"`},
+		// Only admin has commands of its own.
+		{[]string{"serve", "reset-password"}, `unexpected argument "reset-password"`},
+		{[]string{"reset-password"}, `unknown command "reset-password"`},
+	} {
+		_, err := ParseArgs(tc.args, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: error = %v, want one that says %q", tc.args, err, tc.want)
+		}
+		if !strings.Contains(err.Error(), `"sql-mcp help"`) {
+			t.Fatalf("%v: the error does not point to the help: %v", tc.args, err)
+		}
+	}
+}
+
+func TestParseArgsPasswordStdinBelongsToAdminOnly(t *testing.T) {
+	for _, args := range [][]string{
+		{"--password-stdin"},
+		{"serve", "--password-stdin"},
+		{"stdio", "--password-stdin", "--dsn", testSQLiteDSN},
+		{"--password-stdin", "--listen", ":8088"},
+	} {
+		_, err := ParseArgs(args, nil)
+		if err == nil || !strings.Contains(err.Error(), "--password-stdin") || !strings.Contains(err.Error(), "admin reset-password") {
+			t.Fatalf("%v: error = %v, want one that says where --password-stdin applies", args, err)
+		}
+	}
+}
+
+func TestParseArgsAdminHelp(t *testing.T) {
+	for _, args := range [][]string{{"admin", "-h"}, {"admin", "--help"}, {"admin", "reset-password", "--help"}, {"--help", "admin"}} {
+		if _, err := ParseArgs(args, nil); !errors.Is(err, ErrHelp) {
+			t.Fatalf("expected ErrHelp for %v, got %v", args, err)
+		}
+	}
+}
+
+func TestUsageDescribesTheAdminCommand(t *testing.T) {
+	var out strings.Builder
+	Usage(&out)
+	text := out.String()
+	for _, want := range []string{"sql-mcp admin reset-password", "--password-stdin", "first line of standard input"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("usage text is missing %q", want)
+		}
 	}
 }

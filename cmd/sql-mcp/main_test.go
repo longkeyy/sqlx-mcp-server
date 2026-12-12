@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -684,49 +683,126 @@ func adminStatus(t *testing.T, server http.Handler, token string) int {
 	return doRequest(t, server, http.MethodGet, "/api/tokens", nil, headers).Code
 }
 
-// TestRunServeGeneratesAndReusesTheAdminToken starts serve twice without an
-// admin token: the first start writes one to <data-dir>/admin-token with mode
-// 0600, the second reads the same token back. The log names the file and
-// never prints the token.
-func TestRunServeGeneratesAndReusesTheAdminToken(t *testing.T) {
+// apiCall sends one request to server. A body, when there is one, is JSON.
+func apiCall(t *testing.T, server http.Handler, method, path, body, bearer string) *httptest.ResponseRecorder {
+	t.Helper()
+	headers := map[string]string{}
+	if body != "" {
+		headers["Content-Type"] = "application/json"
+	}
+	if bearer != "" {
+		headers["Authorization"] = "Bearer " + bearer
+	}
+	return doRequest(t, server, method, path, strings.NewReader(body), headers)
+}
+
+// fields decodes the JSON object that resp holds.
+func fields(t *testing.T, resp *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &m); err != nil {
+		t.Fatalf("status=%d, the body %q is not a JSON object: %v", resp.Code, resp.Body.String(), err)
+	}
+	return m
+}
+
+// adminSignIn posts the password to path, which is /api/admin/setup or
+// /api/admin/login, and returns the session it is given in exchange.
+func adminSignIn(t *testing.T, server http.Handler, path, password string, wantStatus int) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"password": password})
+	resp := apiCall(t, server, http.MethodPost, path, string(body), "")
+	if resp.Code != wantStatus {
+		t.Fatalf("POST %s status=%d, want %d (body=%s)", path, resp.Code, wantStatus, resp.Body.String())
+	}
+	token, _ := fields(t, resp)["token"].(string)
+	if token == "" {
+		t.Fatalf("POST %s returned no session token: %s", path, resp.Body.String())
+	}
+	return token
+}
+
+// adminState is what GET /api/admin/status tells the page: whether to ask for a
+// new password or for the one that is set, and whether a password file exists.
+func adminState(t *testing.T, server http.Handler) (state string, password bool) {
+	t.Helper()
+	resp := apiCall(t, server, http.MethodGet, "/api/admin/status", "", "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("GET /api/admin/status status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	got := fields(t, resp)
+	state, _ = got["state"].(string)
+	password, _ = got["password"].(bool)
+	return state, password
+}
+
+const (
+	passwordFile    = "admin-password.hash"
+	legacyTokenName = "admin-token"
+)
+
+// TestRunServeAsksTheFirstVisitorForAPassword starts serve with nothing
+// configured: it generates no token and writes no file, the first visitor
+// chooses the password, only a hash of it is kept, and after a restart the
+// password signs in again and the old session does not.
+func TestRunServeAsksTheFirstVisitorForAPassword(t *testing.T) {
 	dataDir := t.TempDir()
-	path := filepath.Join(dataDir, "admin-token")
+	path := filepath.Join(dataDir, passwordFile)
 	args := []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}
+	password := randomToken(t)
 
 	server, stderr, stop := startServe(t, args, nil)
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("the admin token file was not created: %v", err)
+	if log := stderr.String(); !strings.Contains(log, "Admin password: not set yet") || strings.Contains(log, "Warning") {
+		t.Fatalf("the startup log must say that no password is set, and warn about nothing: %q", log)
 	}
-	token := strings.TrimSpace(string(content))
-	if !regexp.MustCompile(`^sqladmin_[0-9a-f]{64}$`).MatchString(token) {
-		t.Fatalf("generated admin token has an unexpected form (%d characters)", len(token))
+	for _, name := range []string{passwordFile, legacyTokenName} {
+		if _, err := os.Lstat(filepath.Join(dataDir, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("serve wrote %s before anyone set a password (err=%v)", name, err)
+		}
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("admin token file mode = %v (err=%v), want 0600", info.Mode().Perm(), err)
-	}
-	if log := stderr.String(); !strings.Contains(log, "Admin token: generated "+path) || strings.Contains(log, token) {
-		t.Fatalf("startup log must name the generated file and not the token: %q", log)
+	if state, set := adminState(t, server); state != "setup" || set {
+		t.Fatalf("status = %q, password %v; want setup and no password", state, set)
 	}
 	if code := adminStatus(t, server, ""); code != http.StatusUnauthorized {
-		t.Fatalf("/api/tokens without the admin token status=%d, want 401", code)
+		t.Fatalf("/api/tokens without credentials status=%d, want 401", code)
 	}
-	if code := adminStatus(t, server, token); code != http.StatusOK {
-		t.Fatalf("/api/tokens with the admin token status=%d, want 200", code)
+
+	session := adminSignIn(t, server, "/api/admin/setup", password, http.StatusCreated)
+	if code := adminStatus(t, server, session); code != http.StatusOK {
+		t.Fatalf("/api/tokens with the session from setup status=%d, want 200", code)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("password file: err=%v, want a file with mode 0600", err)
+	}
+	if hash, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(hash), "$argon2id$v=19$") || strings.Contains(string(hash), password) {
+		t.Fatalf("the password file must hold an argon2id hash and not the password (err=%v)", err)
+	}
+	if log := stderr.String(); !strings.Contains(log, "Admin password set by a request from 127.0.0.1") || strings.Contains(log, password) || strings.Contains(log, session) {
+		t.Fatalf("the log must say that the password was set, and hold neither it nor the session: %q", log)
+	}
+	if state, set := adminState(t, server); state != "ready" || !set {
+		t.Fatalf("status after setup = %q, password %v; want ready and a password", state, set)
 	}
 	if code := stop(); code != exitOK {
 		t.Fatalf("exit code=%d, want %d", code, exitOK)
 	}
 
 	server, stderr, stop = startServe(t, args, nil)
-	if log := stderr.String(); !strings.Contains(log, "Admin token: read from "+path) || strings.Contains(log, token) {
-		t.Fatalf("restart log must name the token file and not the token: %q", log)
+	if log := stderr.String(); !strings.Contains(log, "Admin password: set ("+path+")") || strings.Contains(log, "Warning") {
+		t.Fatalf("the restart log must name the password file, and warn about nothing: %q", log)
 	}
-	if code := adminStatus(t, server, token); code != http.StatusOK {
-		t.Fatalf("/api/tokens with the saved admin token after a restart status=%d, want 200", code)
+	if code := adminStatus(t, server, session); code != http.StatusUnauthorized {
+		t.Fatalf("a session from before the restart status=%d, want 401", code)
 	}
-	if again, err := os.ReadFile(path); err != nil || string(again) != string(content) {
-		t.Fatalf("the restart changed the admin token file (err=%v)", err)
+	if resp := apiCall(t, server, http.MethodPost, "/api/admin/login", `{"password":"`+randomToken(t)+`"}`, ""); resp.Code != http.StatusUnauthorized {
+		t.Fatalf("login with another password status=%d, want 401", resp.Code)
+	}
+	again := adminSignIn(t, server, "/api/admin/login", password, http.StatusOK)
+	if code := adminStatus(t, server, again); code != http.StatusOK {
+		t.Fatalf("/api/tokens with the session from login status=%d, want 200", code)
+	}
+	if resp := apiCall(t, server, http.MethodPost, "/api/admin/setup", `{"password":"`+randomToken(t)+`"}`, ""); resp.Code != http.StatusConflict {
+		t.Fatalf("setup after a password is set status=%d, want 409", resp.Code)
 	}
 	if code := stop(); code != exitOK {
 		t.Fatalf("exit code=%d, want %d", code, exitOK)
@@ -734,7 +810,8 @@ func TestRunServeGeneratesAndReusesTheAdminToken(t *testing.T) {
 }
 
 // TestRunServeUsesTheConfiguredAdminToken sets ADMIN_TOKEN: that token opens
-// the API, no token file is written, and the log does not print the token.
+// the API and signs in, nobody can choose a password, nothing is written, and
+// the log does not print the token.
 func TestRunServeUsesTheConfiguredAdminToken(t *testing.T) {
 	dataDir := t.TempDir()
 	token := randomToken(t)
@@ -747,10 +824,23 @@ func TestRunServeUsesTheConfiguredAdminToken(t *testing.T) {
 	if code := adminStatus(t, server, randomToken(t)); code != http.StatusUnauthorized {
 		t.Fatalf("/api/tokens with another token status=%d, want 401", code)
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "admin-token")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a configured admin token must not write the token file (stat err=%v)", err)
+	if state, set := adminState(t, server); state != "ready" || set {
+		t.Fatalf("status = %q, password %v; want ready and no password: the token signs in", state, set)
 	}
-	if log := stderr.String(); !strings.Contains(log, "Admin token: from ADMIN_TOKEN or --admin-token") || strings.Contains(log, token) {
+	if resp := apiCall(t, server, http.MethodPost, "/api/admin/setup", `{"password":"`+randomToken(t)+`"}`, ""); resp.Code != http.StatusConflict {
+		t.Fatalf("setup with ADMIN_TOKEN configured status=%d, want 409", resp.Code)
+	}
+	session := adminSignIn(t, server, "/api/admin/login", token, http.StatusOK)
+	if code := adminStatus(t, server, session); code != http.StatusOK {
+		t.Fatalf("/api/tokens with the session of ADMIN_TOKEN status=%d, want 200", code)
+	}
+	for _, name := range []string{passwordFile, legacyTokenName} {
+		if _, err := os.Lstat(filepath.Join(dataDir, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("a configured admin token must not write %s (err=%v)", name, err)
+		}
+	}
+	if log := stderr.String(); !strings.Contains(log, "Admin token: from ADMIN_TOKEN or --admin-token") ||
+		!strings.Contains(log, "Admin password: none") || strings.Contains(log, token) || strings.Contains(log, session) {
 		t.Fatalf("startup log must name the setting and not the token: %q", log)
 	}
 	if code := stop(); code != exitOK {
@@ -758,22 +848,77 @@ func TestRunServeUsesTheConfiguredAdminToken(t *testing.T) {
 	}
 }
 
-// TestRunServeRefusesAnUnusableAdminToken checks that serve never starts
-// without a usable admin token: a short configured token is a configuration
-// error, and a token file that is too short or is not a file is a runtime
-// failure. Neither prints the token.
-func TestRunServeRefusesAnAdminTokenFileHoldingTheMCPToken(t *testing.T) {
-	token := randomToken(t)
+// TestRunServeIgnoresTheTokenFileOfEarlierVersions checks that an admin-token
+// file left in the data directory opens nothing, is neither changed nor
+// replaced, and is mentioned in the log: as a warning while the first visitor
+// can still choose the password, as a note after.
+func TestRunServeIgnoresTheTokenFileOfEarlierVersions(t *testing.T) {
 	dataDir := t.TempDir()
-	path := filepath.Join(dataDir, "admin-token")
-	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+	legacy := filepath.Join(dataDir, legacyTokenName)
+	old := "sqladmin_" + strings.Repeat("0123456789abcdef", 4)
+	if err := os.WriteFile(legacy, []byte(old+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir, "--auth-token", token}, nil, nil)
+	args := []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}
+
+	server, stderr, stop := startServe(t, args, nil)
+	if code := adminStatus(t, server, old); code != http.StatusUnauthorized {
+		t.Fatalf("/api/tokens with the token of the old file status=%d, want 401", code)
+	}
+	if state, _ := adminState(t, server); state != "setup" {
+		t.Fatalf("status = %q, want setup: the old file is no credential", state)
+	}
+	if log := stderr.String(); !strings.Contains(log, "Warning: "+legacy+" is not read any more") || strings.Contains(log, old) {
+		t.Fatalf("the log must warn about the old file, and not print its token: %q", log)
+	}
+	adminSignIn(t, server, "/api/admin/setup", randomToken(t), http.StatusCreated)
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+
+	_, stderr, stop = startServe(t, args, nil)
+	if log := stderr.String(); !strings.Contains(log, legacy+" is not read any more") || strings.Contains(log, "Warning") || strings.Contains(log, old) {
+		t.Fatalf("with a password set the old file is a note, not a warning: %q", log)
+	}
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != old+"\n" {
+		t.Fatalf("serve changed the old token file (err=%v)", err)
+	}
+}
+
+// TestRunServeRefusesAPasswordThatIsTheMCPToken chooses a password and then
+// makes AUTH_TOKEN the same value: serve does not start, because every MCP
+// client could then sign in to the management UI. Choosing such a password in
+// the first place is refused as well.
+func TestRunServeRefusesAPasswordThatIsTheMCPToken(t *testing.T) {
+	token := randomToken(t)
+	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, passwordFile)
+	args := []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}
+
+	server, _, stop := startServe(t, append(args, "--auth-token", token), nil)
+	resp := apiCall(t, server, http.MethodPost, "/api/admin/setup", `{"password":"`+token+`"}`, "")
+	if msg, _ := fields(t, resp)["error"].(string); resp.Code != http.StatusBadRequest || !strings.Contains(msg, "AUTH_TOKEN") || strings.Contains(msg, token) {
+		t.Fatalf("setup with the MCP token as the password: status=%d body=%s; want 400 naming AUTH_TOKEN", resp.Code, resp.Body.String())
+	}
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+
+	// Chosen while AUTH_TOKEN was something else.
+	server, _, stop = startServe(t, args, nil)
+	adminSignIn(t, server, "/api/admin/setup", token, http.StatusCreated)
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+
+	result := runOnce(t, append(args, "--auth-token", token), nil, nil)
 	if result.code != exitRuntime {
 		t.Fatalf("exit=%d, want %d (stderr=%q)", result.code, exitRuntime, result.stderr)
 	}
-	if !strings.Contains(result.stderr, "Startup error: admin token:") || !strings.Contains(result.stderr, path) ||
+	if !strings.Contains(result.stderr, "Startup error: admin password:") || !strings.Contains(result.stderr, path) ||
 		!strings.Contains(result.stderr, "AUTH_TOKEN") || strings.Contains(result.stderr, token) {
 		t.Fatalf("stderr must name the file and AUTH_TOKEN, and not the token: %q", result.stderr)
 	}
@@ -782,33 +927,88 @@ func TestRunServeRefusesAnAdminTokenFileHoldingTheMCPToken(t *testing.T) {
 	}
 }
 
-func TestRunServeRefusesAnUnusableAdminToken(t *testing.T) {
+// TestRunServePassesAllowedHostsToTheSetupCheck shows that the names in
+// ALLOWED_HOSTS, which the MCP routes already accept, may also be used to open
+// the page that chooses the password. A password that is too short stands for a
+// request that was let in: it is refused for its length, 400, where a refused
+// Host is 403.
+func TestRunServePassesAllowedHostsToTheSetupCheck(t *testing.T) {
+	server, _, stop := startServe(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", t.TempDir(), "--allowed-hosts", "nas.lan"}, nil)
+	setupBy := func(host string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, string(server)+"/api/admin/setup", strings.NewReader(`{"password":"short"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := setupBy("nas.lan:8088"); code != http.StatusBadRequest {
+		t.Errorf("setup by a name in ALLOWED_HOSTS status=%d, want 400", code)
+	}
+	if code := setupBy("evil.example"); code != http.StatusForbidden {
+		t.Errorf("setup by another name status=%d, want 403", code)
+	}
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
+	}
+}
+
+func TestRunServeRefusesAShortAdminToken(t *testing.T) {
 	short := "short-admin"
 	result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", t.TempDir(), "--admin-token", short}, nil, nil)
 	if result.code != exitUsage || !strings.Contains(result.stderr, "Configuration error") || strings.Contains(result.stderr, short) {
 		t.Fatalf("short --admin-token: exit=%d stderr=%q, want a configuration error without the token", result.code, result.stderr)
 	}
+}
 
+// TestRunServeKeepsAnUnusablePasswordFileClosed puts something at the path of
+// the password file that is no hash. serve still starts, so that the file can
+// be fixed or deleted, but nothing signs in with a password, and the first
+// visitor does not get to choose one: that would hand the server to whoever
+// arrives first. The file is left as it is.
+func TestRunServeKeepsAnUnusablePasswordFileClosed(t *testing.T) {
 	for name, prepare := range map[string]func(path string) error{
-		"short file": func(path string) error { return os.WriteFile(path, []byte(short+"\n"), 0o600) },
-		"empty file": func(path string) error { return os.WriteFile(path, nil, 0o600) },
-		"directory":  func(path string) error { return os.Mkdir(path, 0o700) },
+		"damaged file": func(path string) error { return os.WriteFile(path, []byte("not a hash\n"), 0o600) },
+		"empty file":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"directory":    func(path string) error { return os.Mkdir(path, 0o700) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			dataDir := t.TempDir()
-			path := filepath.Join(dataDir, "admin-token")
+			path := filepath.Join(dataDir, passwordFile)
 			if err := prepare(path); err != nil {
 				t.Fatal(err)
 			}
-			result := runOnce(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}, nil, nil)
-			if result.code != exitRuntime {
-				t.Fatalf("exit=%d, want %d (stderr=%q)", result.code, exitRuntime, result.stderr)
+			before, _ := os.ReadFile(path)
+			server, stderr, stop := startServe(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}, nil)
+
+			if log := stderr.String(); !strings.Contains(log, "Warning: admin password: ") || !strings.Contains(log, path) {
+				t.Fatalf("the log must warn about the file and name it: %q", log)
 			}
-			if !strings.Contains(result.stderr, "Startup error: admin token:") || !strings.Contains(result.stderr, path) || strings.Contains(result.stderr, short) {
-				t.Fatalf("stderr must name the token file and not its content: %q", result.stderr)
+			if state, set := adminState(t, server); state != "ready" || !set {
+				t.Fatalf("status = %q, password %v; want ready: setup must stay closed", state, set)
 			}
-			if strings.Contains(result.stderr, "on http://") {
-				t.Fatalf("serve listened without a usable admin token: %q", result.stderr)
+			if resp := apiCall(t, server, http.MethodPost, "/api/admin/setup", `{"password":"`+randomToken(t)+`"}`, ""); resp.Code != http.StatusConflict {
+				t.Fatalf("setup over an unusable file status=%d, want 409", resp.Code)
+			}
+			resp := apiCall(t, server, http.MethodPost, "/api/admin/login", `{"password":"`+randomToken(t)+`"}`, "")
+			if msg, _ := fields(t, resp)["error"].(string); resp.Code != http.StatusInternalServerError || strings.Contains(msg, dataDir) {
+				t.Fatalf("login status=%d body=%s; want 500 that does not name the directory", resp.Code, resp.Body.String())
+			}
+			if code := stop(); code != exitOK {
+				t.Fatalf("exit code=%d, want %d", code, exitOK)
+			}
+			if info, err := os.Lstat(path); err != nil || info.IsDir() != (name == "directory") {
+				t.Fatalf("serve replaced the unusable file (err=%v)", err)
+			}
+			if after, _ := os.ReadFile(path); string(after) != string(before) {
+				t.Fatalf("serve changed the unusable file: %q", after)
 			}
 		})
 	}

@@ -4,6 +4,8 @@
 //   - stdio (default, or `sql-mcp stdio`): JSON-RPC on stdin/stdout, logs on stderr.
 //   - serve (`sql-mcp serve`): one HTTP listener for the management UI and API
 //     and for MCP over Streamable HTTP and legacy SSE.
+//   - admin (`sql-mcp admin reset-password`): forget the admin password, or set a
+//     new one from standard input, and exit.
 //
 // The deprecated no-subcommand `--listen`/LISTEN startup is kept as an alias of
 // serve with a migration notice. Databases come from --dsn/DB_URL and
@@ -54,7 +56,7 @@ func main() {
 
 // run executes one complete lifecycle and returns the process exit code.
 // All diagnostic output goes to stderr; stdout is reserved for MCP JSON-RPC in
-// stdio mode (usage text is the only exception).
+// stdio mode (usage text and the result of an admin command are the exceptions).
 func run(ctx context.Context, args []string, env map[string]string, stdin io.Reader, stdout, stderr io.Writer) int {
 	logger := log.New(stderr, "", log.LstdFlags)
 
@@ -77,6 +79,10 @@ func run(ctx context.Context, args []string, env map[string]string, stdin io.Rea
 		logger.Printf("Configuration error: %v", err)
 		return exitUsage
 	}
+	// Before the data directory is made: the command must not create one.
+	if cfg.Mode == config.ModeAdmin {
+		return runAdmin(cfg, stdin, stdout, stderr)
+	}
 
 	for _, warning := range cfg.Warnings {
 		logger.Printf("config warning: %s", warning)
@@ -87,7 +93,7 @@ func run(ctx context.Context, args []string, env map[string]string, stdin io.Rea
 	}
 
 	if cfg.DataDir == "" && cfg.Mode == config.ModeServe {
-		cfg.DataDir = "data"
+		cfg.DataDir = defaultDataDir
 	}
 	if cfg.DataDir != "" {
 		dataDir, err := config.PrepareDataDir(cfg.DataDir)

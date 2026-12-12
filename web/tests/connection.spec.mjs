@@ -149,12 +149,12 @@ test("real backend tests unsaved memory then retained saved connection", async (
   request,
 }) => {
   const base = process.env.BASE_URL;
-  // The server's admin token: ADMIN_TOKEN, or the content of
-  // <data-dir>/admin-token.
+  // The ADMIN_TOKEN the server was started with: the page keeps it as its
+  // session, and so does a request that sends it as a bearer.
   const token = process.env.ADMIN_TOKEN;
   if (!token)
     throw new Error(
-      "Set ADMIN_TOKEN to the server's admin token (ADMIN_TOKEN, or <data-dir>/admin-token).",
+      "Set ADMIN_TOKEN to the ADMIN_TOKEN the server was started with.",
     );
   const headers = { Authorization: "Bearer " + token };
   const before = await (

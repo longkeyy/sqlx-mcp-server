@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -83,8 +85,11 @@ type testHandler struct {
 	http.Handler
 	// endStreams ends the long-lived streams, as shutdown does.
 	endStreams func()
-	// adminToken opens the management API.
+	// adminToken opens the management API. It is empty for a handler that was
+	// started with no ADMIN_TOKEN, where the first visitor chooses a password.
 	adminToken string
+	// dataDir holds the stores and the password file.
+	dataDir string
 }
 
 // adminHeaders returns JSON request headers that carry the admin token.
@@ -96,6 +101,19 @@ func (h testHandler) adminHeaders() map[string]string {
 // a temporary data directory with the given env-style databases and a random
 // admin token.
 func newTestManagedHandler(t *testing.T, legacyToken string, databases ...config.DatabaseConfig) testHandler {
+	t.Helper()
+	return newTestHandlerWith(t, randomToken(t), legacyToken, nil, databases)
+}
+
+// newTestSetupHandler builds the handler of a server that was started with
+// nothing configured: no ADMIN_TOKEN, and no password until the first visitor
+// chooses one.
+func newTestSetupHandler(t *testing.T, opts ...adminauth.Option) testHandler {
+	t.Helper()
+	return newTestHandlerWith(t, "", "", opts, nil)
+}
+
+func newTestHandlerWith(t *testing.T, adminToken, legacyToken string, opts []adminauth.Option, databases []config.DatabaseConfig) testHandler {
 	t.Helper()
 	dataDir := t.TempDir()
 	manager, auth, err := openStores(dataDir, legacyToken, databases)
@@ -109,13 +127,15 @@ func newTestManagedHandler(t *testing.T, legacyToken string, databases ...config
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { router.Close() })
-	adminToken := randomToken(t)
-	guard, err := adminauth.Load(adminToken, dataDir)
+	// What the guard logs is the business of the tests that look for it, which
+	// pass their own logger.
+	quiet := adminauth.WithLogger(log.New(io.Discard, "", 0))
+	guard, err := adminauth.Load(adminToken, dataDir, append([]adminauth.Option{quiet}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler, endStreams := newManagedHandler(manager, auth, router, guard)
-	return testHandler{Handler: handler, endStreams: endStreams, adminToken: adminToken}
+	return testHandler{Handler: handler, endStreams: endStreams, adminToken: adminToken, dataDir: dataDir}
 }
 
 // markerDatabase is an env-style database whose marker table holds id+"-marker".
@@ -311,9 +331,12 @@ func sseEndpoint(t *testing.T, target, bearer string) string {
 }
 
 // apiRoutes holds a path under every /api route the handler mounts, including
-// the unknown-endpoint fallback.
+// the unknown-endpoint fallback, the sign-in routes that need a session, and
+// the paths around the three that do not.
 var apiRoutes = []string{
 	"/api/", "/api/nope",
+	"/api/admin/logout", "/api/admin/password", "/api/admin/", "/api/admin/nope",
+	"/api/admin/status/", "/api/admin/setup/", "/api/admin/login/",
 	"/api/tokens", "/api/tokens/1",
 	"/api/connection/test", "/api/connection/test/",
 	"/api/settings", "/api/settings/default",

@@ -32,9 +32,9 @@ const (
 // created again while the token is created, POST answers 409 and stores
 // nothing. The plaintext token appears only in the POST response. Errors are
 // JSON objects {"error":"..."}. The API has no login of its own and no rule
-// about Origin: serve mounts it behind the admin token check
-// (internal/adminauth), which only the Authorization header can satisfy, so a
-// page on another site cannot call it.
+// about Origin: serve mounts it behind the admin credentials
+// check (internal/adminauth), which only the Authorization header can satisfy,
+// so a page on another site cannot call it.
 func (m *Manager) Handler() http.Handler {
 	return m.handler
 }

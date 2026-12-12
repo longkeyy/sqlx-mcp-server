@@ -8,20 +8,58 @@ Run `dist/sql-mcp serve --listen 127.0.0.1:8088 --data-dir ./data` and open the
 address in a browser. The UI manages instances, connection tests, default
 selection, metadata browsing and tokens. There is no SQL editor or row-data viewer.
 
-Every `/api/...` call needs the admin token as `Authorization: Bearer <token>`.
-Set it with `ADMIN_TOKEN` or `--admin-token` (at least 16 visible ASCII
-characters, other than `AUTH_TOKEN`); otherwise `serve` generates one on first
-start in `<data-dir>/admin-token` (mode `0600`) and logs the file's path, never
-the token. The UI asks for the token when the API answers 401, keeps it in the
-browser's local storage, and forgets it when you click the **Sign out** icon,
-along with everything
-loaded with it. MCP tokens do not open the management API, and the admin token
-does not open the MCP routes. The API has no rule about `Origin` or `Host`: a
-page on another site cannot call it, because the token travels only in the
-`Authorization` header, which such a page can neither attach (the preflight is
-refused) nor read from the UI's local storage.
+Every `/api/...` call needs a credential as `Authorization: Bearer <token>`: a
+session that signing in with the admin password hands out, or `ADMIN_TOKEN`
+(`--admin-token`, at least 16 visible ASCII characters, other than `AUTH_TOKEN`)
+for scripts and containers.
 
-Both credentials travel in plain HTTP. For access from other hosts, put the
+The first visit to the UI asks you to choose the password, twice (10 to 256
+characters, not `AUTH_TOKEN`); after that the UI asks for it to sign in. The
+server keeps only an argon2id hash of it, in `<data-dir>/admin-password.hash`
+(mode `0600`), and logs whether a password is set, never the password. While
+`ADMIN_TOKEN` is set nobody is invited to choose a password, and the token signs
+in instead. **Whoever opens the UI first chooses the password**, from any
+address: where others can reach the port, set `ADMIN_TOKEN` first, or open the
+UI yourself right after the start. `serve` warns at startup when that is the
+case and the listener is not on a loopback address. Choosing the password needs
+the page to be opened by `localhost`, an IP address or a name in
+`ALLOWED_HOSTS`, or it answers 403.
+
+Signing in trades the password for a session token that lasts 24 hours. The UI
+keeps it in the browser's local storage, and forgets it when you click the
+**Sign out** icon, along with everything loaded with it; a restart of the server,
+or a change of the password, ends every session and the UI asks again. The
+**Change password** icon asks for the current password and the new one twice,
+and ends the other sessions. After 5 wrong passwords from one address the
+dialog shows a wait that doubles from 1 second up to 5 minutes. If you forget
+the password, run `sql-mcp admin reset-password` on the host of the server (see
+the README); it works while the server runs.
+
+MCP tokens do not open the management API, and the admin credentials do not open
+the MCP routes. The API has no rule about `Origin`, and its `Host` rule is for
+choosing the first password alone: a page on another site cannot call it,
+because the credential travels only in the `Authorization` header, which such a
+page can neither attach (the preflight is refused) nor read from the UI's local
+storage.
+
+### The sign-in routes
+
+The UI uses these; scripts can too. The three that sign in need no credential,
+and every answer is `{"error": "..."}` on failure.
+
+| Request | Answers |
+|---|---|
+| `GET /api/admin/status` | `{"state": "setup" or "ready", "password": bool}` |
+| `POST /api/admin/setup` `{"password"}` | 201 `{"token", "expires_at"}`, or 409 once a password or `ADMIN_TOKEN` exists |
+| `POST /api/admin/login` `{"password"}` | 200 `{"token", "expires_at"}`; 401 wrong; 429 with `Retry-After` while the address waits; `ADMIN_TOKEN` also works as the password; 500 when the stored password cannot be used, whatever is typed |
+| `POST /api/admin/logout` | 204; ends the session that sent it |
+| `POST /api/admin/password` `{"current", "new"}` | 200 with a new session; 403 for a wrong current password |
+
+The POST routes take `Content-Type: application/json` only. `docs/command-modes.md`
+has the details: limits, the order of the checks, sessions, the throttle and the
+command line.
+
+The admin password and the tokens travel in plain HTTP. For access from other hosts, put the
 server behind a TLS reverse proxy or a VPN. The UI works behind a proxy that
 terminates TLS as it is. A proxy on the same machine that forwards the public
 host gets `403 invalid Host header` from the MCP routes until `ALLOWED_HOSTS`

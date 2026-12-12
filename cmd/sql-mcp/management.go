@@ -7,6 +7,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -27,20 +29,15 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 	}
 	defer manager.Close()
 	defer auth.Close()
-	// The stores have created the data directory, which holds the token file.
-	guard, err := adminauth.Load(cfg.AdminToken, cfg.DataDir)
+	// The stores have created the data directory, which holds the password file.
+	guard, err := adminauth.Load(cfg.AdminToken, cfg.DataDir,
+		adminauth.WithLogger(logger),
+		adminauth.WithAllowedHosts(cfg.AllowedHosts),
+		adminauth.WithMCPToken(cfg.AuthToken))
 	if err != nil {
 		logger.Printf("Startup error: %v", err)
 		return exitRuntime
 	}
-	// Configuration refuses a configured admin token equal to AUTH_TOKEN; a
-	// token file holding it would equally let every MCP client manage the
-	// server.
-	if cfg.AuthToken != "" && guard.Valid(cfg.AuthToken) {
-		logger.Printf("Startup error: admin token: %s holds the MCP token AUTH_TOKEN; give the admin token its own value", guard.Path())
-		return exitRuntime
-	}
-	logAdminToken(logger, guard)
 	if len(cfg.AllowedHosts) > 0 {
 		logger.Printf("Allowed hosts: %s (and loopback names)", strings.Join(cfg.AllowedHosts, ", "))
 	}
@@ -56,6 +53,7 @@ func runManagedServe(ctx context.Context, cfg *config.AppConfig, logger *log.Log
 		logger.Printf("cannot listen: %v", err)
 		return exitRuntime
 	}
+	logAdminAccess(logger, guard, listener.Addr(), cfg.DataDir)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 	// SSE and Streamable HTTP GET streams only end when their request context
 	// does; end them as soon as shutdown starts so draining is prompt.
@@ -95,16 +93,47 @@ func openStores(dataDir, legacyToken string, databases []config.DatabaseConfig) 
 	return manager, auth, nil
 }
 
-// logAdminToken says where the admin token came from. It never logs the token.
-func logAdminToken(logger *log.Logger, guard *adminauth.Guard) {
-	switch guard.Source() {
-	case adminauth.FromConfig:
+// legacyTokenFile is the file that earlier versions generated to hold the admin
+// token. Nothing reads it any more.
+const legacyTokenFile = "admin-token"
+
+// logAdminAccess says how the management UI is signed in to, and warns when the
+// way it is left open or the file left behind by an earlier version may surprise
+// the operator. It never logs a password, a token or a hash.
+func logAdminAccess(logger *log.Logger, guard *adminauth.Guard, listening net.Addr, dataDir string) {
+	if guard.HasAdminToken() {
 		logger.Printf("Admin token: from ADMIN_TOKEN or --admin-token")
-	case adminauth.Generated:
-		logger.Printf("Admin token: generated %s; the management UI asks for it", guard.Path())
-	default:
-		logger.Printf("Admin token: read from %s", guard.Path())
 	}
+	state, problem := guard.Password()
+	switch {
+	case state == adminauth.PasswordSet:
+		logger.Printf("Admin password: set (%s)", guard.PasswordPath())
+	case state == adminauth.PasswordUnusable:
+		logger.Printf("Warning: %v; signing in with the password is refused until it is fixed. To forget the password, run: "+
+			"sql-mcp admin reset-password --data-dir %q", problem, filepath.Dir(guard.PasswordPath()))
+	case guard.HasAdminToken():
+		logger.Printf("Admin password: none; the management UI signs in with ADMIN_TOKEN")
+	default:
+		logger.Printf("Admin password: not set yet; the first visitor to open the management UI chooses it")
+	}
+
+	open := guard.SetupOpen()
+	if tcp, ok := listening.(*net.TCPAddr); open && !(ok && tcp.IP.IsLoopback()) {
+		logger.Printf("Warning: no admin password is set and the server listens on %s: whoever opens the management UI first "+
+			"chooses the password and then controls the server; set ADMIN_TOKEN, or open the UI now and choose the password yourself", listening)
+	}
+	if legacy := filepath.Join(dataDir, legacyTokenFile); fileExists(legacy) {
+		if open {
+			logger.Printf("Warning: %s is not read any more and its token opens nothing: the first visitor to open the management UI chooses a password instead", legacy)
+		} else {
+			logger.Printf("%s is not read any more and its token opens nothing; you can delete it", legacy)
+		}
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // newManagedRouter builds the MCP router over the instance manager. Every tool
@@ -139,9 +168,11 @@ func newManagedRouter(manager *instances.Manager, auth *tokens.Manager, extra ..
 //
 // /healthz and the UI files need no credentials: liveness probes must work,
 // and neither exposes data. Every /api route, including the 404 for unknown
-// ones, needs the admin token. The MCP routes need an MCP token, in the
-// Authorization header, in ?token= or in the path: /t/<token>/ followed by an
-// MCP route. Neither kind of token opens the other's routes.
+// ones, needs the admin token or a session, in the Authorization header, except
+// the three that sign in (see adminauth.Guard.Register). The MCP routes need an
+// MCP token, in the Authorization header, in ?token= or in the path:
+// /t/<token>/ followed by an MCP route. Neither kind of token opens the other's
+// routes.
 func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router *routing.Router, guard *adminauth.Guard) (http.Handler, func()) {
 	api := http.NewServeMux()
 	api.Handle("/api/tokens", auth.Handler())
@@ -164,6 +195,7 @@ func newManagedHandler(manager *instances.Manager, auth *tokens.Manager, router 
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthzHandler)
+	guard.Register(mux, api)
 	mux.Handle("/api/", guard.Middleware(api))
 	protected := auth.Middleware(router)
 	for _, path := range []string{"/mcp", "/sse", "/message", "/db/"} {

@@ -9,7 +9,7 @@ The SQLite driver is `modernc.org/sqlite`, so SQLite builds can run with `CGO_EN
 ## Features
 
 - Query SQL databases through MCP tools.
-- Embedded React + Ant Design administration UI: instance CRUD, connection tests, default selection, metadata browsing, and token management, behind an admin token. No SQL editor.
+- Embedded React + Ant Design administration UI: instance CRUD, connection tests, default selection, metadata browsing, and token management, behind an admin password. No SQL editor.
 - Persistent instance/token stores, per-call token revocation checks, optional execute permission, and tokens limited to chosen instances.
 - Paginated object discovery with rule-based grouping of suspected shard tables.
 - Supports MySQL, MariaDB, Percona, TiDB, OceanBase, Apache Doris, StarRocks, PostgreSQL, CockroachDB, Greenplum, openGauss, MogDB, SQLite, SQL Server, and ClickHouse DSNs.
@@ -30,9 +30,10 @@ make build
 ./dist/sql-mcp serve --listen 127.0.0.1:8088 --data-dir ./data
 ```
 
-Open **http://127.0.0.1:8088/** to add database instances. The UI first asks for
-the admin token: on first start `serve` generates one and saves it to
-`./data/admin-token` (see [Authentication](#authentication)). New connections default
+Open **http://127.0.0.1:8088/** to add database instances. The first visit asks you
+to choose an admin password; `serve` keeps only a hash of it in
+`./data/admin-password.hash`, and later visits ask for it to sign in (see
+[Authentication](#authentication)). New connections default
 to SQLite in-memory mode, ready to test without additional fields. Select a database type
 to fill host, default port, credentials, and database name, or paste a complete
 DSN to populate the form. The plaintext DSN updates automatically as fields change.
@@ -116,10 +117,10 @@ http://localhost:8088/mcp
 
 The compose file defaults `DB_URL` to `sqlite:///app/data/sql-mcp.db` and mounts `./data` to `/app/data`, so the database survives container restarts.
 
-The UI asks for the admin token. Unless `ADMIN_TOKEN` is set, the container generates one on first start in the mounted directory; read it with:
+The first visit to the UI chooses the admin password, unless `ADMIN_TOKEN` is set. Compose publishes the port on every interface of the host, and whoever opens the page first chooses the password: put `ADMIN_TOKEN` (at least 16 visible ASCII characters) in `.env` before the first start, or open the page yourself at once. To forget the password and choose another one:
 
 ```bash
-docker compose exec sql-mcp cat /app/data/admin-token
+docker compose exec sql-mcp /app/sql-mcp admin reset-password --data-dir /app/data
 ```
 
 To use another database, export `DB_URL` before starting Compose or put it in `.env`:
@@ -160,9 +161,9 @@ cp .env.example .env
 | none | `DB_MEMO` | empty | Short purpose note included in MCP tool descriptions. |
 | `--listen` | `LISTEN` | `127.0.0.1:8088` in `serve` | Network address; explicit `stdio` never opens a listener. |
 | `--auth-token` | `AUTH_TOKEN` | empty | Legacy execute-enabled MCP token; persisted token policy still applies when empty. |
-| `--admin-token` | `ADMIN_TOKEN` | generated in `serve` | Management API token: at least 16 visible ASCII characters, other than `AUTH_TOKEN`. When empty, `serve` uses `<data-dir>/admin-token`, generating it on first start. |
+| `--admin-token` | `ADMIN_TOKEN` | none | Static management credential for scripts and containers: at least 16 visible ASCII characters, other than `AUTH_TOKEN`. While it is set, nobody is invited to choose an admin password. When empty, the password chosen in the UI protects the management API. See [Authentication](#authentication). |
 | `--allowed-hosts` | `ALLOWED_HOSTS` | empty | `Host` header values, comma-separated, that the MCP routes of `serve` accept besides loopback names. See [Reverse proxy](#reverse-proxy). |
-| `--data-dir` | `DATA_DIR` | `data` in `serve` | Persistent management stores. |
+| `--data-dir` | `DATA_DIR` | `data` in `serve` | Persistent management stores and the hash of the admin password. |
 | `--instance` | none | saved/static default | Explicit stdio instance ID. |
 
 Named database instances use the same pattern: `DB_{ID}_URL`, optional `DB_{ID}_NAME`, and optional `DB_{ID}_MEMO`.
@@ -342,41 +343,104 @@ The default idle connection count is intentionally low because MCP SQL access is
 
 `serve` uses two kinds of credentials, and neither opens the other's routes:
 
-- The **admin token** protects the management API (`/api/...`), which the UI uses.
+- The **admin password**, or `ADMIN_TOKEN`, protects the management API
+  (`/api/...`), which the UI uses.
 - **MCP tokens** protect the MCP routes (`/mcp`, `/sse`, `/message`, `/db/...`,
   and the same routes under `/t/<token>/`).
 
 `/healthz` and the UI's static files need no credentials. Direct stdio needs none
 either.
 
-### Admin token
+### Admin password
 
-Set the admin token with `ADMIN_TOKEN`, or with `--admin-token`, which other users
-of the host can see in the process list. It must be at least 16 visible ASCII
-characters, without spaces, and differ from `AUTH_TOKEN`.
+The first visit to the UI asks you to choose a password, twice. After that, the
+UI asks for it to sign in.
 
-Without one, `serve` generates a random token on first start, saves it to
-`<data-dir>/admin-token` (`./data/admin-token` by default) with mode `0600`, and
-reuses it on later starts. The log names the file, never the token. If the file
-grants access to group or other users, `serve` removes that access; it never
-widens the mode. To rotate the token, delete the file and restart. `serve` refuses
-to start when the file is not a regular file, cannot be read or created, or holds a
-token that breaks the rules above.
+- **Who chooses it.** With no `ADMIN_TOKEN` and no password yet, the first
+  visitor chooses the password, from any address. Open the page yourself right
+  after the first start. Where other people can reach the port (Docker
+  publishes it on every interface, and so does a listen address such as
+  `0.0.0.0:8088`), set `ADMIN_TOKEN` first: until a password exists, whoever
+  arrives first controls the server, and can create MCP tokens and run SQL
+  through them. `serve` warns at startup when no password is set and the
+  listener is not on a loopback address.
+- **What it may be.** 10 to 256 characters, and not `AUTH_TOKEN`. Spaces and
+  every Unicode character count as typed: nothing is trimmed or normalized.
+- **Which address.** Choosing the first password needs the page to be opened by
+  `localhost`, an IP address or a name listed in `ALLOWED_HOSTS`; any other
+  `Host` gets 403. That keeps a web page on another site, which can point its
+  own domain at your machine, from choosing the password for the visitor. On a
+  first visit by a name such as `http://nas.lan:8088`, open the page by IP
+  address instead, or add the name to `ALLOWED_HOSTS`. Once a password exists,
+  nothing about the address is checked.
+- **Storage.** `<data-dir>/admin-password.hash` holds one line, the argon2id
+  hash of the password (64 MiB, 3 passes, 2 lanes) with its salt, mode `0600`.
+  The password itself is never stored or logged. The file is read when a request
+  needs it, so a change made from outside, as `admin reset-password` makes, takes
+  effect at once.
+- **Sessions.** Signing in swaps the password for a session token that is valid
+  for 24 hours. The UI keeps it in the browser's local storage and sends it as
+  `Authorization: Bearer`. The server keeps only a digest of it, in memory, so a
+  restart ends every session and the UI asks for the password again. At most 100
+  sessions are live; the oldest goes first. Changing the password, or replacing
+  or removing the file from outside, ends every session.
+- **Guessing.** After 5 wrong passwords from one address, each further wrong
+  password makes that address wait: 1 second, doubling up to 5 minutes (the
+  answer is 429 with `Retry-After`). The address is the one the connection comes
+  from, and `X-Forwarded-For` is never read, so clients behind one NAT, Docker
+  Desktop or a reverse proxy on the same machine share one allowance.
+  Restarting the server clears it. Checking a password takes a moment and
+  64 MiB, one at a time; a burst beyond a short queue is turned away with 503.
+  Go gives freed memory back slowly, so a server that has checked a password
+  can stay near 200 MiB: give a container 256 MiB or more.
+- **Change it** with the **Change password** icon in the header of the UI. It
+  asks for the current password, and ends every other session.
+- **Forgot it, or want another:** run the command on the host of the server,
+  with its data directory. It works while the server runs, and signs everyone
+  out:
 
-While `ADMIN_TOKEN` or `--admin-token` is set, `serve` neither reads nor creates
-the file. A file generated earlier stays, and its token works again once the
-setting is removed; delete the file to retire that token.
+  ```bash
+  sql-mcp admin reset-password --data-dir ./data
+  ```
 
-The UI asks for the token when the API answers 401 and keeps it in the browser's
-local storage until you click the **Sign out** icon. Other clients send it in a header; the
-API does not accept `?token=`:
+  This forgets the password, and the next visit to the UI chooses a new one. As
+  before, the first visitor chooses it. To pick the new password yourself, so
+  that no window stays open, give it on standard input (one line, which a
+  pipe keeps out of the process list):
+
+  ```bash
+  printf '%s\n' "$NEW_PASSWORD" | sql-mcp admin reset-password --password-stdin --data-dir ./data
+  ```
+
+  In the container, add `-T` to `docker compose exec` when the password comes
+  from a pipe. The command never creates the data directory, and prints the
+  path of the file it changed, so a mistyped `--data-dir` does not pass for a
+  success. Run it as the user the server runs as: the file is private to
+  whoever makes it, so one made with `sudo` by another user is a file the
+  server cannot read.
+
+### ADMIN_TOKEN
+
+For scripts and containers, set `ADMIN_TOKEN`, or `--admin-token`, which other
+users of the host can see in the process list. It must be at least 16 visible
+ASCII characters, without spaces, and differ from `AUTH_TOKEN`.
+
+It is a credential for every `/api/...` call, and it can be typed into the
+sign-in form in place of the password. While it is set, nobody is invited to
+choose a password, and the first-visit form does not appear. A password chosen
+earlier keeps working beside it, and ends no sessions by itself. Other clients
+send either credential in a header; the API does not accept `?token=`:
 
 ```bash
-curl -H "Authorization: Bearer $(cat data/admin-token)" http://127.0.0.1:8088/api/instances
+curl -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8088/api/instances
 ```
 
-**Upgrading:** earlier versions had no admin token. After an upgrade, the UI asks
-for it on the first visit, and scripts that call `/api/...` must send the header.
+**Upgrading from a version that generated `admin-token`:** that file is no
+longer read, and the token in it opens nothing. The first visit to the UI
+chooses a password (set `ADMIN_TOKEN` before that where others can reach the
+port), and `serve` logs the name of the leftover file until you delete it.
+Scripts that sent the old token must send `ADMIN_TOKEN` or a session token
+instead. A browser that still holds the old token is asked to sign in again.
 
 ### MCP tokens
 
@@ -393,7 +457,7 @@ limit it. In the UI, choose **Only the instances chosen here** when you create
 it; through the API, list the instances in `instances`:
 
 ```bash
-curl -H "Authorization: Bearer $(cat data/admin-token)" -H "Content-Type: application/json" \
+curl -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"reports","instances":["reporting"]}' http://127.0.0.1:8088/api/tokens
 ```
 
@@ -439,7 +503,7 @@ clears their grants, because the environment is not the instance store:
   limited to that ID reach the environment's database, not the stored one.
 
 The limit applies to MCP routes. The management API, the UI's schema browser
-included, shows every instance to whoever holds the admin token.
+included, shows every instance to whoever is signed in to the UI or holds `ADMIN_TOKEN`.
 
 A fresh store with no tokens or `AUTH_TOKEN` allows anonymous MCP access. Once
 tokens have been created, revoking the last token does not reopen anonymous access.
@@ -490,14 +554,16 @@ An address that carries a token is as secret as the token:
 ### Reverse proxy
 
 The UI and `/api/...` work behind a proxy that terminates TLS as they are: the
-management API looks at neither the `Origin` nor the `Host` of a request, so the
-scheme and name the browser used do not matter. What keeps a page on another
-site out of it is the admin token, which it accepts only in an `Authorization`
+management API looks at neither the `Origin` nor the `Host` of a request, except
+the one that chooses the first admin password (see
+[Admin password](#admin-password)), so the scheme and name the browser used do
+not matter. What keeps a page on another site out of it is that it accepts a
+credential, the admin token or a session token, only in an `Authorization`
 header, never in a cookie or the query. Such a page cannot attach that header
-(the browser's preflight is refused), and cannot read the token the UI keeps for
-its own address.
+(the browser's preflight is refused), and cannot read the session token the UI
+keeps for its own address.
 
-Keep the admin token in the UI, not in the proxy. If the proxy signs the browser
+Sign in in the UI, not in the proxy. If the proxy signs the browser
 in by its own means (SSO, basic auth, a cookie) and adds the `Authorization`
 header itself, a page on another site can make the browser send requests that
 the proxy then authorizes, and the API has no `Origin` rule left to tell them
@@ -721,7 +787,7 @@ Arguments:
 
 The `query` tool includes a read-oriented SQL guardrail, but it is not a complete security boundary. Use database users with the least privileges required for your deployment.
 
-The admin token protects the management API; `AUTH_TOKEN` and UI-created tokens protect MCP endpoints only. All of them travel over plain HTTP, so reach the server from another host only through TLS (a reverse proxy or a VPN) or on a trusted network.
+The admin password, or `ADMIN_TOKEN`, protects the management API; `AUTH_TOKEN` and UI-created tokens protect MCP endpoints only. Until the admin password is set, whoever opens the UI first chooses it: set it right after the first start, or set `ADMIN_TOKEN`, wherever others can reach the port. All of them travel over plain HTTP, so reach the server from another host only through TLS (a reverse proxy or a VPN) or on a trusted network.
 
 Limit each MCP token to the instances its client needs, so that a leaked token or address exposes those alone.
 
@@ -852,7 +918,7 @@ The project uses a conventional Go binary plus internal package layout:
 - `internal/instances`: persistent management store and instance administration.
 - `internal/routing`: dynamic multi-instance and fixed-instance MCP gateways.
 - `internal/tokens`: token digests, HTTP authentication, and per-call authorization.
-- `internal/adminauth`: the admin token that protects the management API.
+- `internal/adminauth`: the admin password, its sessions and `ADMIN_TOKEN`, which protect the management API.
 - `internal/webui`: embedded static assets and SPA handler.
 - `web`: React + Ant Design source and frontend build.
 

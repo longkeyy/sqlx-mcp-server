@@ -16,10 +16,13 @@ services:
       # database and is not bound to it; see README "Multi-Database Routing".
       - DEFAULT_DB=${DEFAULT_DB:-${DEFAULT_DATABASE:-}}
       - AUTH_TOKEN=${AUTH_TOKEN:-}
-      # Admin token for the management UI and API: at least 16 visible ASCII
-      # characters, other than AUTH_TOKEN. When empty, serve generates one in
-      # /app/data/admin-token (./data/admin-token here); read it with:
-      # docker compose exec sql-mcp cat /app/data/admin-token
+      # Static credential for the management UI and API, for scripts and
+      # containers: at least 16 visible ASCII characters, other than
+      # AUTH_TOKEN. Put it in .env before the first start. When empty, the
+      # first visit to the UI chooses the admin password, and this port is
+      # published on every interface of the host, so whoever opens the page
+      # first chooses it. To forget the password and choose again:
+      # docker compose exec sql-mcp /app/sql-mcp admin reset-password --data-dir /app/data
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       # Host header values the MCP routes accept besides loopback names, e.g.
       # mcp.example.com. Left empty, a request that arrives on the container's
