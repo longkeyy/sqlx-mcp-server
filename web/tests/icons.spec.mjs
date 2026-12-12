@@ -532,6 +532,37 @@ test("connection state is an icon that says what it means", async ({ page }) => 
   await expect(mark("down")).toContainText(refused);
 });
 
+test("list connection tests show progress, duration, retries and HTTP failures", async ({ page }) => {
+  await open(page);
+  let release;
+  let calls = 0;
+  await page.route("**/api/instances/app/test", async (route) => {
+    calls++;
+    if (calls < 3) {
+      await new Promise((resolve) => { release = resolve; });
+      await route.fulfill({ json: { ok: true, latency_ms: 12 } });
+    } else {
+      await route.fulfill({ status: 503, json: { error: "Test service unavailable" } });
+    }
+  });
+  const row = page.getByTestId("instance-row-app");
+  const button = row.getByTestId("instance-test");
+  const result = row.getByTestId("instance-status");
+  for (let n = 1; n <= 2; n++) {
+    await button.click();
+    await expect(result).toContainText("Testing…");
+    await expect(button).toBeDisabled();
+    await expect(page.getByTestId("instance-row-down").getByTestId("instance-test")).toBeEnabled();
+    await expect.poll(() => calls).toBe(n);
+    release();
+    await expect(result).toContainText("Connected · 12 ms");
+    await expect(button).toBeEnabled();
+  }
+  await button.click();
+  await expect(result).toContainText("Test service unavailable");
+  await expect(button).toBeEnabled();
+});
+
 test("a filled star marks the default instance", async ({ page }) => {
   await open(page);
   const row = (id) => page.getByTestId("instance-row-" + id);

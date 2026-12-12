@@ -78,11 +78,12 @@ function InstanceStatus({ instance, tested }) {
   const { kind, label } = statusView(instance, tested);
   const marks = {
     "data-testid": "instance-status",
-    "data-status": tested?.ok ? "success" : "unknown",
+    "data-status": tested?.pending ? "pending" : tested?.ok ? "success" : "unknown",
+    "aria-label": label,
   };
-  if (kind === "error")
+  if (tested || kind === "error")
     return (
-      <span className="instance-failure" {...marks}>
+      <span className="instance-failure" role="status" aria-live="polite" {...marks}>
         <StatusIcon kind={kind} /> {label}
       </span>
     );
@@ -134,6 +135,32 @@ function App() {
   }
   const savingRef = useRef(false);
   const [saving, savingState] = S(false);
+  const testTurns = useRef(new Map());
+  function discardTest(id) {
+    testTurns.current.delete(id);
+    ST((s) => {
+      const next = { ...s };
+      delete next[id];
+      return next;
+    });
+  }
+  async function testInstance(id) {
+    if (testTurns.current.has(id)) return;
+    const turn = {};
+    testTurns.current.set(id, turn);
+    ST((s) => ({ ...s, [id]: { pending: true } }));
+    try {
+      const result = await api("/instances/" + encodeURIComponent(id) + "/test", "POST");
+      if (testTurns.current.get(id) === turn)
+        ST((s) => ({ ...s, [id]: result }));
+    } catch (e) {
+      if (testTurns.current.get(id) !== turn || e instanceof SignedOut) return;
+      ST((s) => ({ ...s, [id]: { ok: false, error: e.message } }));
+      if (e instanceof AuthRequired) throw e;
+    } finally {
+      if (testTurns.current.get(id) === turn) testTurns.current.delete(id);
+    }
+  }
   // A later dialog or navigation supersedes a pending Edit, even if the
   // other dialog has already closed by the time the response arrives.
   const editTurn = useRef(0);
@@ -177,6 +204,7 @@ function App() {
     I([]);
     T([]);
     D("");
+    testTurns.current.clear();
     ST({});
     B(null);
     O([]);
@@ -374,15 +402,9 @@ function App() {
                     data-testid="instance-test"
                     label="Test connection"
                     icon={<TestIcon />}
-                    onClick={() =>
-                      run(async () => {
-                        const r = await api(
-                          "/instances/" + i.id + "/test",
-                          "POST",
-                        );
-                        ST((s) => ({ ...s, [i.id]: r }));
-                      })
-                    }
+                    loading={!!status[i.id]?.pending}
+                    disabled={!!status[i.id]?.pending}
+                    onClick={() => run(() => testInstance(i.id))}
                   />
                   <IconButton
                     data-testid="instance-browse"
@@ -576,6 +598,7 @@ function App() {
                 } else {
                   const { path, method, body } = saveRequest(form);
                   await api(path, method, body);
+                  if (form.edit && isDirty(form)) discardTest(form.id);
                 }
                 F(null);
                 await load();
@@ -694,6 +717,7 @@ function App() {
             onClick={() =>
               run(async () => {
                 await api(del.path, "DELETE");
+                if (del.instance) discardTest(del.path.split("/").pop());
                 X(null);
                 Q(null);
                 B(null);

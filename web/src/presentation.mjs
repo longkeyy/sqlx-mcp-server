@@ -8,9 +8,13 @@
 // server stored. The server's own words ("available", "unavailable",
 // "unknown") are not shown as they are.
 export function statusView(instance, tested) {
+  if (tested?.pending) return { kind: "unknown", label: "Testing…" };
   if (tested) {
+    const duration = Number.isFinite(tested.latency_ms) && tested.latency_ms >= 0
+      ? ` · ${tested.latency_ms} ms`
+      : "";
     return tested.ok
-      ? { kind: "ok", label: "Connected" }
+      ? { kind: "ok", label: "Connected" + duration }
       : { kind: "error", label: tested.error || "Connection failed" };
   }
   switch (instance?.status) {

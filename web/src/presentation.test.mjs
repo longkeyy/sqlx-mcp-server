@@ -13,6 +13,20 @@ test("a test just run decides the state", () => {
   );
 });
 
+test("manual tests show pending and elapsed time without inventing a duration", () => {
+  assert.deepEqual(statusView({ status: "available" }, { pending: true }), {
+    kind: "unknown",
+    label: "Testing…",
+  });
+  assert.deepEqual(statusView({}, { ok: true, latency_ms: 12 }), {
+    kind: "ok",
+    label: "Connected · 12 ms",
+  });
+  assert.equal(statusView({}, { ok: true, latency_ms: 0 }).label, "Connected · 0 ms");
+  for (const latency_ms of [undefined, null, -1, NaN])
+    assert.equal(statusView({}, { ok: true, latency_ms }).label, "Connected");
+});
+
 test("a test just run beats the stored state", () => {
   assert.equal(statusView({ status: "unavailable" }, { ok: true }).kind, "ok");
   assert.equal(
