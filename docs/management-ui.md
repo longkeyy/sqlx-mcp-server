@@ -117,6 +117,18 @@ legacy execute-enabled credential. Stdio has no HTTP-token requirement.
 Table groups are naming heuristics, not proof of native partitions or identical
 schemas. Expand a group to choose a real object for schema inspection. Pagination
 cursors are invalidated by changes to matching metadata or filter options.
+PostgreSQL table descriptions read the system catalogs with the instance's own
+role. They do not require `SELECT` on the table data: `information_schema.columns`
+filters by data privileges and can hide columns that the catalog exposes normally.
+No privileges are granted and no business rows are read. Metadata failures use
+fixed diagnostic messages rather than returning raw database errors.
+
+The opt-in PostgreSQL HTTP acceptance test uses a disposable cluster only. Create
+it with `initdb -U verifier`, load
+`cmd/sql-mcp/testdata/postgres_metadata.sql` into its `postgres` database and run
+`SQLX_TEST_PG_SOCKET=/path/to/private/socket go test ./cmd/sql-mcp -run TestManagedPostgresListDescribe`.
+It compares owner, reader, column-granted and no-data-access roles through the
+same typed list/describe requests the UI sends.
 
 ### Editing a saved connection
 

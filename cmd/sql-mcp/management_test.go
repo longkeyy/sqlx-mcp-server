@@ -259,6 +259,22 @@ func TestManagedHandlerServesTheManagementAPI(t *testing.T) {
 	}
 }
 
+func TestManagedMetadataErrorsDoNotExposeDriverText(t *testing.T) {
+	h := newTestManagedHandler(t, "", markerDatabase(t, "app"))
+	for _, tc := range []struct{ query, want string }{
+		{"object_type=table&object_name=missing", "table not found or columns are not visible"},
+		{"object_type=secret-type&object_name=secret-object", "could not read object metadata"},
+	} {
+		r := doRequest(t, h, http.MethodGet, "/api/instances/app/objects/describe?"+tc.query, nil, h.adminHeaders())
+		if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), tc.want) || strings.Contains(r.Body.String(), "secret-") {
+			t.Errorf("unsafe or unhelpful metadata error: %d %s", r.Code, r.Body.String())
+		}
+		if r.Header().Get("Cache-Control") != "no-store" {
+			t.Error("metadata errors must not be cached")
+		}
+	}
+}
+
 // decodeAPIResponse GETs path with the admin token, requires 200 with a JSON
 // body and decodes it.
 func decodeAPIResponse(t *testing.T, handler testHandler, path string, target any) {

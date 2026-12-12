@@ -99,8 +99,8 @@ func (a *AppServer) buildMCPServer() *mcpserver.MCPServer {
 
 	s.AddTool(queryTool(QueryDescription+current), a.queryToolHandler)
 	s.AddTool(executeTool(ExecuteDescription+current), a.executeToolHandler)
-	s.AddTool(listObjectsTool(ListObjectsDescription+current), a.listObjectsToolHandler)
-	s.AddTool(describeObjectTool(DescribeObjectDescription+current), a.describeObjectToolHandler)
+	s.AddTool(listObjectsTool(ListObjectsDescription+current), metadataHandler(a.listObjectsToolHandler))
+	s.AddTool(describeObjectTool(DescribeObjectDescription+current), metadataHandler(a.describeObjectToolHandler))
 
 	return s
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"github.com/longkeyy/sqlx-mcp-server/internal/config"
 	"github.com/longkeyy/sqlx-mcp-server/internal/instances"
 	"github.com/longkeyy/sqlx-mcp-server/internal/routing"
+	sqlmcp "github.com/longkeyy/sqlx-mcp-server/internal/server"
 	"github.com/longkeyy/sqlx-mcp-server/internal/tokens"
 	"github.com/longkeyy/sqlx-mcp-server/internal/webui"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -264,6 +266,12 @@ func serveMetadata(w http.ResponseWriter, r *http.Request, router *routing.Route
 		}
 	}
 	result, err := router.CallMetadata(r.Context(), parts[0], tool, args)
+	for _, safe := range []error{sqlmcp.ErrMetadataInvisible, sqlmcp.ErrMetadataPermission, sqlmcp.ErrMetadataQuery} {
+		if errors.Is(err, safe) {
+			writeJSONError(w, http.StatusBadRequest, safe.Error())
+			return
+		}
+	}
 	if err != nil || result == nil {
 		writeJSONError(w, 503, "metadata unavailable")
 		return
