@@ -2,7 +2,6 @@ package dsn
 
 import (
 	"errors"
-	"net/url"
 	"strings"
 )
 
@@ -178,21 +177,14 @@ func (p parts) password() string {
 
 // credential names the credential a query pair carries, or "" for none: the
 // password aliases are all "password", like the userinfo password, and every
-// other credential parameter is its own. Keys are compared after
-// percent-decoding and in lower case, as isSensitiveKey does.
+// other credential parameter is its own.
 func credential(pair string) string {
 	key, _, _ := strings.Cut(pair, "=")
-	if decoded, err := url.QueryUnescape(key); err == nil {
-		key = decoded
-	}
-	key = strings.ToLower(key)
-	switch {
-	case passwordKeys[key]:
+	name := sensitiveKey(key)
+	if passwordKeys[name] {
 		return "password"
-	case sensitiveQueryParams[key]:
-		return key
 	}
-	return ""
+	return name
 }
 
 // value returns what a query pair sets: "" for "key=" and for "key".

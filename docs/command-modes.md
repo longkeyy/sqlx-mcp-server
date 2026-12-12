@@ -480,9 +480,10 @@ the same and says what it did.
 ## Secret handling
 
 - `dsn.Mask` masks the userinfo password and the values of credential query
-  parameters (`password`, `passwd`, `pass`, `pwd`, `sslpassword`, `secret`,
-  `client_secret`, `token`, `access_token`, `auth_token`, `api_key`,
-  `apikey`). It is used for connection logs.
+  parameters (`password`, `passwd`, `pass`, `pwd`, `change password`,
+  `sslpassword`, `secret`, `client_secret`, `token`, `access_token`,
+  `auth_token`, `api_key`, `apikey`). Logs, error redaction and the Edit
+  view match decoded names without regard to case or surrounding whitespace.
 - `dsn.RedactError` replaces the raw DSN, its password (decoded and
   percent-encoded) and those query values with `***` in an error message,
   while keeping `errors.Is` and `errors.As` working. Connection and DSN

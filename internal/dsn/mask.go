@@ -11,21 +11,22 @@ import (
 const minSecretLength = 3
 
 // sensitiveQueryParams are query parameters whose values are credentials. The
-// comparison is case-insensitive; keys are matched after percent-decoding but
-// kept exactly as written when the DSN is rebuilt.
+// comparison ignores case and surrounding whitespace after URL decoding.
+// Keys are kept exactly as written when the DSN is rebuilt.
 var sensitiveQueryParams = map[string]bool{
-	"password":      true,
-	"passwd":        true,
-	"pass":          true,
-	"pwd":           true,
-	"sslpassword":   true,
-	"secret":        true,
-	"client_secret": true,
-	"token":         true,
-	"access_token":  true,
-	"auth_token":    true,
-	"api_key":       true,
-	"apikey":        true,
+	"password":        true,
+	"change password": true,
+	"passwd":          true,
+	"pass":            true,
+	"pwd":             true,
+	"sslpassword":     true,
+	"secret":          true,
+	"client_secret":   true,
+	"token":           true,
+	"access_token":    true,
+	"auth_token":      true,
+	"api_key":         true,
+	"apikey":          true,
 }
 
 // Mask returns a copy of a DSN safe to log. It masks the password in the
@@ -116,7 +117,7 @@ func maskQuery(query string) string {
 	parts := strings.Split(query, "&")
 	for i, part := range parts {
 		key, _, hasValue := strings.Cut(part, "=")
-		if !hasValue || !isSensitiveKey(key) {
+		if !hasValue || sensitiveKey(key) == "" {
 			continue
 		}
 		parts[i] = key + "=***"
@@ -124,12 +125,18 @@ func maskQuery(query string) string {
 	return strings.Join(parts, "&")
 }
 
-func isSensitiveKey(rawKey string) bool {
+// sensitiveKey returns the shared name used by masking, editing and error
+// redaction. lib/pq ignores whitespace around option names after decoding.
+func sensitiveKey(rawKey string) string {
 	key, err := url.QueryUnescape(rawKey)
 	if err != nil {
 		key = rawKey
 	}
-	return sensitiveQueryParams[strings.ToLower(key)]
+	key = strings.ToLower(strings.TrimSpace(key))
+	if sensitiveQueryParams[key] {
+		return key
+	}
+	return ""
 }
 
 // secretsFor lists the exact strings that must not appear in an error: the raw
@@ -149,14 +156,14 @@ func secretsFor(raw string) []string {
 		if _, query, hasQuery := strings.Cut(rest, "?"); hasQuery {
 			for _, part := range strings.Split(query, "&") {
 				key, value, hasValue := strings.Cut(part, "=")
-				if !hasValue || value == "" || !isSensitiveKey(key) {
+				if !hasValue || value == "" || sensitiveKey(key) == "" {
 					continue
 				}
 				decoded, err := url.QueryUnescape(value)
 				if err != nil {
 					decoded = value
 				}
-				secrets = append(secrets, decoded)
+				secrets = append(secrets, value, decoded, url.QueryEscape(decoded), url.PathEscape(decoded))
 			}
 		}
 	}

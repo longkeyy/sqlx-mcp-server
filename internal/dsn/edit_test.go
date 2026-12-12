@@ -6,6 +6,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/lib/pq"
+	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
 func TestRedact(t *testing.T) {
@@ -51,6 +54,44 @@ func TestRedact(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Check against the drivers without opening a network connection.
+func TestEditDriverCredentials(t *testing.T) {
+	t.Run("PostgreSQL", func(t *testing.T) {
+		const raw = "postgres://alice@db/app?%20password%09=old-value&sslmode=disable"
+		cfg, err := pq.NewConfig(raw)
+		if err != nil || cfg.Password != "old-value" {
+			t.Fatalf("driver did not read the password: %v", err)
+		}
+		shown, had, err := Redact(raw)
+		if err != nil || !had || shown != "postgres://alice@db/app?sslmode=disable" {
+			t.Fatal("the edit view must omit the password")
+		}
+		merged, err := KeepSecrets(raw, "postgres://alice:new-value@db/app")
+		if err != nil || strings.Contains(merged, "old-value") {
+			t.Fatal("a typed password must replace the saved password option")
+		}
+	})
+	t.Run("SQL Server", func(t *testing.T) {
+		const raw = "sqlserver://alice:login@db?database=app&Change+Password=other-value"
+		cfg, err := msdsn.Parse(raw)
+		if err != nil || cfg.ChangePassword != "other-value" {
+			t.Fatalf("driver did not read the change password option: %v", err)
+		}
+		shown, had, err := Redact(raw)
+		if err != nil || !had || shown != "sqlserver://alice@db?database=app" {
+			t.Fatal("the edit view must omit both credentials")
+		}
+		merged, err := KeepSecrets(raw, "sqlserver://alice:updated@db?database=app")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err = msdsn.Parse(merged)
+		if err != nil || cfg.Password != "updated" || cfg.ChangePassword != "other-value" {
+			t.Fatal("the login password and change password option are separate credentials")
+		}
+	})
 }
 
 func TestRedactRefusesWhatItCannotTakeApart(t *testing.T) {

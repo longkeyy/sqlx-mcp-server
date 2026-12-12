@@ -140,7 +140,8 @@ in the returned `dsn` and send the resulting connection in the PATCH body:
 - A nonempty password in the URL or a `password`, `passwd`, `pass` or `pwd`
   parameter replaces the saved password and all its aliases.
 - The server restores each other [credential parameter](command-modes.md#secret-handling)
-  unless the edit supplies a nonempty value for it. Empty placeholders do not
+  unless the edit supplies a nonempty value for it. SQL Server's `change password`
+  option is separate from the login password. Empty placeholders do not
   override saved values.
 - Query parameters, including password aliases, carry over only within the
   same driver family. The password in the URL's user information carries

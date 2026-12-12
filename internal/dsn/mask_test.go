@@ -84,6 +84,21 @@ func TestMaskHidesCredentialQueryParameters(t *testing.T) {
 	}
 }
 
+func TestDriverCredentialMasking(t *testing.T) {
+	for _, raw := range []string{
+		"postgres://alice@db/app?%09password+=option%2Bvalue",
+		"sqlserver://alice@db?ChAnGe+PaSsWoRd=option%2Bvalue",
+	} {
+		if !strings.HasSuffix(Mask(raw), "=***") {
+			t.Error("a driver credential survived log masking")
+		}
+		err := errors.New("refused option+value or option%2Bvalue")
+		if got := RedactError(err, raw).Error(); got != "refused *** or ***" {
+			t.Error("a driver credential survived error redaction")
+		}
+	}
+}
+
 func TestRedactErrorScrubsDSNPasswordAndQuerySecrets(t *testing.T) {
 	const raw = "postgres://alice:s3cr3t@prod.example:5432/app?sslpassword=ssl-pass&sslmode=disable"
 	cause := fmt.Errorf("dial tcp: lookup prod.example: no such host (dsn %s, sslpassword=ssl-pass)", raw)

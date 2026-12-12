@@ -66,6 +66,19 @@ func TestShowConnectionWithoutItsSecrets(t *testing.T) {
 	}
 }
 
+func TestShowConnectionOmitsDriverCredentials(t *testing.T) {
+	m, _ := openTestManager(t)
+	for _, tc := range []struct{ id, shown, param string }{
+		{"pg", "postgres://alice@db/app?sslmode=require", "password+=hidden"},
+		{"sql", "sqlserver://alice@db:1433?database=app", "Change%20Password=hidden"},
+	} {
+		mustCreate(t, m, tc.id, tc.shown+"&"+tc.param)
+		if got := getConnection(t, m, "/api/instances/"+tc.id+"/connection"); !got.HasSecret || got.DSN != tc.shown {
+			t.Errorf("%s: connection view did not remove a driver credential", tc.id)
+		}
+	}
+}
+
 func TestShowConnectionWithoutSecrets(t *testing.T) {
 	m, _ := openTestManager(t)
 	mustCreate(t, m, "plain", "mysql://root@db:3306/app?charset=utf8mb4")
