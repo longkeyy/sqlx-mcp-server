@@ -487,6 +487,14 @@ the same and says what it did.
   percent-encoded) and those query values with `***` in an error message,
   while keeping `errors.Is` and `errors.As` working. Connection and DSN
   parsing errors are wrapped with it where they are created.
+- `dsn.Redact` removes the userinfo password and those query parameters from
+  a DSN, so that the UI can show a saved connection for editing, and
+  `dsn.KeepSecrets` puts them back into the edited DSN where it leaves them
+  out. Both work on the DSN as written, cut where `net/url` cuts it, and
+  refuse one with `#`, or `;` in its query, rather than guess how a driver
+  splits it. Putting a password back into a DSN that points somewhere else is
+  allowed on purpose; see
+  [Editing a saved connection](management-ui.md#editing-a-saved-connection).
 - Duplicate `DB_{ID}_URL` ids are reported by variable name, never by value.
 - Tokens are shown once, at creation, and stored as SHA-256 digests.
 - `serve` does not log the path or query of an MCP request, so a token in

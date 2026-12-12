@@ -83,6 +83,8 @@ Environment/CLI databases are displayed as external and cannot be edited through
 the UI; they override persisted records with the same ID without overwriting them.
 SQLite management stores persist independently of business databases. Back up the
 data directory securely; DSNs are protected by filesystem permissions, not encrypted.
+The API returns no saved password, but it can send one elsewhere; see
+[Editing a saved connection](#editing-a-saved-connection).
 
 Tokens are shown only at creation and stored as digests. Next to a new token,
 the UI lists the addresses that carry it in the path, built from the address the
@@ -115,6 +117,49 @@ legacy execute-enabled credential. Stdio has no HTTP-token requirement.
 Table groups are naming heuristics, not proof of native partitions or identical
 schemas. Expand a group to choose a real object for schema inspection. Pagination
 cursors are invalidated by changes to matching metadata or filter options.
+
+### Editing a saved connection
+
+**Edit** in the UI shows a saved connection without its secrets, and saves a
+changed one without asking for them again. Scripts can do the same with these
+routes of the instance API:
+
+| Request | Answers |
+|---|---|
+| `GET /api/instances/{id}/connection` | `{"dsn", "has_secret"}`: the saved DSN without its password and without the values of its credential query parameters, and whether it had any; 422 when the DSN cannot be taken apart for certain (it has `#`, or `;` in its query) |
+| `PATCH /api/instances/{id}` `{"dsn", "keep_secrets": true}` | saves the `dsn` completed with every saved secret it leaves out; `name` and `memo` can come along. Without `keep_secrets` the `dsn` replaces the saved one as it is |
+| `POST /api/instances/{id}/connection/test` `{"dsn"}` | tests the `dsn` completed the same way and records nothing; answers like `POST /api/connection/test`, `{"ok", "latency_ms", "error"}` |
+
+What a `dsn` leaves out is decided per secret:
+
+- The password is one secret, whether it is in the userinfo or in a
+  `password`, `passwd`, `pass` or `pwd` parameter. A `dsn` that gives it in
+  any of these places keeps its own and gets none of the saved ones; a `dsn`
+  that gives it nowhere gets the saved ones back.
+- Each other credential parameter (`sslpassword`, `secret`, `client_secret`,
+  `token`, `access_token`, `auth_token`, `api_key`, `apikey`) is put back when
+  the `dsn` gives it no value. An empty one in the `dsn` is dropped, so it
+  cannot hide the saved value.
+- Saved query parameters are put back at the end of the query, and only when
+  both DSNs use the same driver (MySQL, PostgreSQL, SQL Server or ClickHouse,
+  each with its compatible types), because a parameter of one driver means
+  something else to another. The saved userinfo password is put back whatever
+  the address and the driver. Nothing is carried to or from SQLite.
+
+A `dsn` that cannot be combined with the saved one (either of them has `#`, or
+`;` in its query) gets 400 and changes nothing. Environment and command-line
+instances answer 403 on all three routes. None of them returns or logs a saved
+secret: the error of the test is scrubbed of the password and of every
+credential parameter value, as the error of `POST /api/connection/test` is.
+
+**What this costs.** A blank password keeps the saved one wherever the
+connection now points. Whoever holds the admin password or `ADMIN_TOKEN` can
+therefore send a saved password to a server of their choosing, by changing the
+host and then testing or saving. Without this feature the admin credential could
+use a connection but neither read its password nor send it anywhere else. There
+is deliberately no check that the destination stayed the same, so keep the admin
+credential as safe as the database passwords. The UI offers no way to remove a
+saved password; send a complete `dsn` without `keep_secrets` to do that.
 
 ## Verification (2026-11-02)
 
