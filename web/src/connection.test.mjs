@@ -160,10 +160,13 @@ test("Edit keeps SQL Server's database across a port change regardless of key ca
     ...liveConnection({ ...form.connection, port: "1434" }),
   };
   const query = new URL(saveRequest(port).body.dsn).searchParams;
-  assert.deepEqual([...query], [
-    ["encrypt", "true"],
-    ["database", "sales db"],
-  ]);
+  assert.deepEqual(
+    [...query],
+    [
+      ["encrypt", "true"],
+      ["database", "sales db"],
+    ],
+  );
 });
 test("Edit keeps a saved connection the form cannot read as it is", () => {
   const dsn = "postgres://admin@db/app?sslmode=allow&sslmode=require";
