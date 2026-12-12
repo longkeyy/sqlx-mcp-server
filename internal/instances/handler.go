@@ -27,12 +27,16 @@ type createRequest struct {
 }
 
 // patchRequest is the JSON body of PATCH /api/instances/{id}. Absent fields
-// are left untouched; an empty dsn also keeps the stored credential.
+// are left untouched; an empty dsn also keeps the stored credential. A new dsn
+// replaces the stored one as it is, unless keep_secrets asks to complete it
+// with the stored credentials it leaves out (dsn.KeepSecrets): that is how an
+// edit started from GET /api/instances/{id}/connection keeps the password.
 type patchRequest struct {
-	ID   *string `json:"id"`
-	Name *string `json:"name"`
-	Memo *string `json:"memo"`
-	DSN  *string `json:"dsn"`
+	ID          *string `json:"id"`
+	Name        *string `json:"name"`
+	Memo        *string `json:"memo"`
+	DSN         *string `json:"dsn"`
+	KeepSecrets bool    `json:"keep_secrets"`
 }
 
 // defaultRequest is the JSON body of PUT /api/settings/default.
