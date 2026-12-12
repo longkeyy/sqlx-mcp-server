@@ -16,16 +16,16 @@ import { focusIsVisible } from "./focusVisible.mjs";
 // closed a dialog, so the open state is kept here.
 //
 // Escape hides the tooltip without moving the pointer or the focus (WCAG
-// 1.4.13). It stays hidden until the pointer or the focus has left and come
-// back.
+// 1.4.13). It stays hidden until what showed it, the pointer or the focus, has
+// left and come back.
 //
 // Which events a disabled button gets is left to the browser. Some give it
-// none, and none to what is around it either, so a tooltip that listens to the
+// none, and none to what is inside it either, so a tooltip that listens to the
 // button never opens. antd does not cover for this: its Tooltip listens to
 // pointer events, which Chromium and WebKit deliver to a disabled button, and
-// to mouse events, which React withholds from one. A disabled button is
-// therefore wrapped in a span that listens in its place, and style.css lets the
-// pointer through the button to the span.
+// to mouse events, some of which React withholds from one, mouseenter among
+// them. A disabled button is therefore wrapped in a span that listens in its
+// place, and style.css lets the pointer through the button to the span.
 export default function IconButton({ icon, label, onFocus, onBlur, ...props }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);

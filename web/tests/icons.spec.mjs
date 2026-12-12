@@ -107,7 +107,7 @@ async function noTooltip(page, where) {
 }
 
 // swallowDisabledMouse makes the page behave like a browser that tells nobody
-// about the mouse over a disabled control, itself and what is around it
+// about the mouse over a disabled control, itself and what is inside it
 // alike. Which events a disabled button gets is left to the browser: Chromium
 // and WebKit deliver pointer events to it, so a tooltip that listens to the
 // button itself would pass here without being any use in a browser that does
