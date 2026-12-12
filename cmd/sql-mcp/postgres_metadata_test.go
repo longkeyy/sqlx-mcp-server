@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/longkeyy/sqlx-mcp-server/internal/config"
@@ -75,6 +76,12 @@ func TestManagedPostgresListDescribe(t *testing.T) {
 			}
 			if len(seen) != 2 {
 				t.Fatalf("missing test tables, got %v", seen)
+			}
+			var quoted map[string]any
+			q := url.Values{"object_name": {`sales."Report.Items"`}, "object_type": {"table"}}
+			decodeAPIResponse(t, h, path+"/describe?"+q.Encode(), &quoted)
+			if !strings.Contains(fmt.Sprint(quoted), "report_id") {
+				t.Fatal("quoted table did not keep its literal dot")
 			}
 		})
 	}

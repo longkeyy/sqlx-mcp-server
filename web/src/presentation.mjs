@@ -7,6 +7,16 @@
 // connection test just run from this page, if any; it beats the state the
 // server stored. The server's own words ("available", "unavailable",
 // "unknown") are not shown as they are.
+// Preserve the listed identity when an identifier contains a literal dot or
+// quoting character. Ordinary identifiers remain unchanged for compatibility.
+export function metadataName(object) {
+  const quote = (name) => /^[A-Za-z_][A-Za-z0-9_$]*$/.test(name)
+    ? name
+    : '"' + name.replaceAll('"', '""') + '"';
+  return [object.schema, object.name].filter((x) => x !== undefined && x !== "")
+    .map(quote).join(".");
+}
+
 export function statusView(instance, tested) {
   if (tested?.pending) return { kind: "unknown", label: "Testing…" };
   if (tested) {

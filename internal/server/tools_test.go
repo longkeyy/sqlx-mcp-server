@@ -372,6 +372,24 @@ func TestSQLiteDescribeObjectRejectsBadInput(t *testing.T) {
 	}
 }
 
+func TestQualifiedMetadataNamesKeepQuotedDots(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want qualifiedObjectName
+	}{
+		{`sales.items`, qualifiedObjectName{"sales", "items"}},
+		{`sales."Report.Items"`, qualifiedObjectName{"sales", "Report.Items"}},
+		{`"sales.eu"."Report""Items"`, qualifiedObjectName{"sales.eu", `Report"Items`}},
+		{`"only.name"`, qualifiedObjectName{"", "only.name"}},
+		{"`sales.eu`.`Report.Items`", qualifiedObjectName{"sales.eu", "Report.Items"}},
+		{`[sales.eu].[Report.Items]`, qualifiedObjectName{"sales.eu", "Report.Items"}},
+	} {
+		if got := parseQualifiedObjectName(tc.text); got != tc.want {
+			t.Errorf("parse %q = %+v, want %+v", tc.text, got, tc.want)
+		}
+	}
+}
+
 func newSQLiteApp(t *testing.T, id string) *AppServer {
 	t.Helper()
 	app, err := newAppServer(testDatabaseConfig(id, id, sqliteFileDSN(t, id)))

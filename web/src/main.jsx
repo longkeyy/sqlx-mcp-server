@@ -25,7 +25,7 @@ import {
   WritesIcon,
   withIcon,
 } from "./icons.jsx";
-import { statusView } from "./presentation.mjs";
+import { metadataName, statusView } from "./presentation.mjs";
 import { addressIds, scopeRequest, scopeTags } from "./tokenScope.mjs";
 import {
   AuthRequired,
@@ -303,7 +303,7 @@ function App() {
       const d = await api(
         "/instances/" + encodeURIComponent(browse.id) + "/objects/describe?" +
         new URLSearchParams({
-          object_name: o.schema ? `${o.schema}.${o.name}` : o.name,
+          object_name: metadataName(o),
           object_type: o.type || "table",
         }),
       );

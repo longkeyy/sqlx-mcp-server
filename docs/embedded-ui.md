@@ -36,6 +36,8 @@ being described as real tables.
 
 PostgreSQL structure is read from the normal system catalogs using the configured
 role. Reading metadata does not require permission to select the table's data.
+The browser quotes schema and object identifiers containing literal dots or
+quotes, so a listed name identifies that same object when its details are read.
 
 ## Connection form
 

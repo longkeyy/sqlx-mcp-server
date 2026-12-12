@@ -992,21 +992,48 @@ func stripSQLStringLiterals(sqlStmt string) string {
 }
 
 func parseQualifiedObjectName(input string) qualifiedObjectName {
-	parts := strings.Split(strings.TrimSpace(input), ".")
+	input = strings.TrimSpace(input)
+	var parts []string
+	start := 0
+	var quote byte
+	for i := 0; i < len(input); i++ {
+		ch := input[i]
+		if quote != 0 {
+			if ch == quote {
+				if i+1 < len(input) && input[i+1] == quote {
+					i++
+				} else {
+					quote = 0
+				}
+			}
+			continue
+		}
+		switch ch {
+		case '"', '`':
+			quote = ch
+		case '[':
+			quote = ']'
+		case '.':
+			parts = append(parts, trimIdentifierQuotes(input[start:i]))
+			start = i + 1
+		}
+	}
+	parts = append(parts, trimIdentifierQuotes(input[start:]))
 	if len(parts) == 1 {
-		return qualifiedObjectName{Name: trimIdentifierQuotes(parts[0])}
+		return qualifiedObjectName{Name: parts[0]}
 	}
-	return qualifiedObjectName{
-		Schema: trimIdentifierQuotes(parts[len(parts)-2]),
-		Name:   trimIdentifierQuotes(parts[len(parts)-1]),
-	}
+	return qualifiedObjectName{Schema: parts[len(parts)-2], Name: parts[len(parts)-1]}
 }
 
 func trimIdentifierQuotes(input string) string {
 	input = strings.TrimSpace(input)
-	input = strings.Trim(input, "`")
-	input = strings.Trim(input, `"`)
-	input = strings.Trim(input, `[]`)
+	if len(input) < 2 {
+		return input
+	}
+	open, close := input[0], input[len(input)-1]
+	if open == '"' && close == '"' || open == '`' && close == '`' || open == '[' && close == ']' {
+		return strings.ReplaceAll(input[1:len(input)-1], string([]byte{close, close}), string(close))
+	}
 	return input
 }
 
