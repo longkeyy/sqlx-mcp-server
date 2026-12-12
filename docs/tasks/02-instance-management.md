@@ -102,10 +102,11 @@ Validation rules:
   result is validated again (it may have grown past 8192 chars). The password
   in the userinfo and its `password`/`passwd`/`pass`/`pwd` parameters count as
   one credential, and every other credential parameter as its own. Query
-  parameters are carried over only between DSNs for the same driver, the
-  userinfo password to any. When either DSN has `#`, or `;`
-  in its query, the two cannot be combined: 400. `keep_secrets` without a
-  `dsn` does nothing. Changing the stored DSN resets the recorded status to
+  parameters carry over only within the same driver family. The userinfo
+  password carries across network drivers. SQLite inherits no credentials.
+  A merge that cannot safely split a network DSN (literal `#` anywhere or
+  `;` in the query) returns 400. `keep_secrets` without a `dsn` does nothing.
+  Changing the stored DSN resets the recorded status to
   `unknown`; a `dsn` that completes to the stored one does not.
 
 Routing: under `/api/instances/{id}/` this module serves `test`, `connection`

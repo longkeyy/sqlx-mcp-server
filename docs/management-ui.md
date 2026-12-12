@@ -124,42 +124,38 @@ cursors are invalidated by changes to matching metadata or filter options.
 changed one without asking for them again. Scripts can do the same with these
 routes of the instance API:
 
-| Request | Answers |
+| Request | Result |
 |---|---|
-| `GET /api/instances/{id}/connection` | `{"dsn", "has_secret"}`: the saved DSN without its password and without the values of its credential query parameters, and whether it had any; 422 when the DSN cannot be taken apart for certain (it has `#`, or `;` in its query) |
-| `PATCH /api/instances/{id}` `{"dsn", "keep_secrets": true}` | saves the `dsn` completed with every saved secret it leaves out; `name` and `memo` can come along. Without `keep_secrets` the `dsn` replaces the saved one as it is |
-| `POST /api/instances/{id}/connection/test` `{"dsn"}` | tests the `dsn` completed the same way and records nothing; answers like `POST /api/connection/test`, `{"ok", "latency_ms", "error"}` |
+| `GET /api/instances/{id}/connection` | Returns the redacted `dsn` and a boolean `has_secret` indicating whether any credentials were removed. Returns 422 if the server cannot safely display the DSN. |
+| `PATCH /api/instances/{id}` | Omit `dsn` to change only `name` or `memo`. Send a nonempty `dsn` with `keep_secrets: true` to reuse saved credentials. Without that flag, a nonempty `dsn` replaces the entire connection. |
+| `POST /api/instances/{id}/connection/test` | Send `dsn` to test an edit using the same merge rules. Returns `ok`, `latency_ms` and, on failure, `error`. Neither the connection nor its recorded status changes. |
 
-What a `dsn` leaves out is decided per secret:
+For example, to change the port without retyping the password, edit the port
+in the returned `dsn` and send the resulting connection in the PATCH body:
 
-- The password is one secret, whether it is in the userinfo or in a
-  `password`, `passwd`, `pass` or `pwd` parameter. A `dsn` that gives it in
-  any of these places keeps its own and gets none of the saved ones; a `dsn`
-  that gives it nowhere gets the saved ones back.
-- Each other credential parameter (`sslpassword`, `secret`, `client_secret`,
-  `token`, `access_token`, `auth_token`, `api_key`, `apikey`) is put back when
-  the `dsn` gives it no value. An empty one in the `dsn` is dropped, so it
-  cannot hide the saved value.
-- Saved query parameters are put back at the end of the query, and only when
-  both DSNs use the same driver (MySQL, PostgreSQL, SQL Server or ClickHouse,
-  each with its compatible types), because a parameter of one driver means
-  something else to another. The saved userinfo password is put back whatever
-  the address and the driver. Nothing is carried to or from SQLite.
+```json
+{"dsn":"postgres://alice@db.example:6432/app?sslmode=require","keep_secrets":true}
+```
 
-A `dsn` that cannot be combined with the saved one (either of them has `#`, or
-`;` in its query) gets 400 and changes nothing. Environment and command-line
-instances answer 403 on all three routes. None of them returns or logs a saved
-secret: the error of the test is scrubbed of the password and of every
-credential parameter value, as the error of `POST /api/connection/test` is.
+- A nonempty password in the URL or a `password`, `passwd`, `pass` or `pwd`
+  parameter replaces the saved password and all its aliases.
+- The server restores each other [credential parameter](command-modes.md#secret-handling)
+  unless the edit supplies a nonempty value for it. Empty placeholders do not
+  override saved values.
+- Query parameters, including password aliases, carry over only within the
+  same driver family. The password in the URL's user information carries
+  across network drivers. SQLite neither supplies nor inherits credentials.
 
-**What this costs.** A blank password keeps the saved one wherever the
-connection now points. Whoever holds the admin password or `ADMIN_TOKEN` can
-therefore send a saved password to a server of their choosing, by changing the
-host and then testing or saving. Without this feature the admin credential could
-use a connection but neither read its password nor send it anywhere else. There
-is deliberately no check that the destination stayed the same, so keep the admin
-credential as safe as the database passwords. The UI offers no way to remove a
-saved password; send a complete `dsn` without `keep_secrets` to do that.
+A network DSN with a literal `#` or a `;` in the query cannot be prefilled.
+If the server cannot combine two DSNs, it returns 400 and changes nothing.
+External instances return 403 on all three routes. Both draft test routes
+redact the password and recognized credential values from driver errors.
+
+**Check the destination before testing.** Changing the host does not disable
+password reuse. An admin can send the stored password to another host by
+testing an edit or using the connection after saving it. Protect admin
+credentials accordingly. To remove a saved password, send a complete `dsn`
+without `keep_secrets`; the UI has no option to clear it.
 
 ## Verification (2026-11-02)
 

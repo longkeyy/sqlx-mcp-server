@@ -41,12 +41,12 @@ Test a connection before saving, and select common advanced parameters such as
 PostgreSQL `sslmode` from single-choice options. Custom parameters use
 `key=value&key2=value2`; encode reserved characters within values. SQLite uses a server file path or an in-memory database
 instead of network fields. Leave the display name empty to generate one; this
-does not generate or create a database name. **Edit** fills the form with the
-saved connection minus its password and other secrets. A secret left blank
-keeps its saved value, even when you change the host or the database type (see
-[Security Notes](#security-notes)). No database needs to be
-configured before starting. UI assets are embedded in the binary: Node, a static
-asset directory, and internet access are not needed at runtime.
+does not generate or create a database name. **Edit** fills in the saved
+connection without showing its password or credential parameters. Leave the
+password blank to keep it, or enter a new one to replace it. Check the host
+before testing or saving (see [Security Notes](#security-notes)). No database
+needs to be configured before starting. UI assets are embedded in the binary:
+Node, a static asset directory, and internet access are not needed at runtime.
 
 - `/mcp`: multi-instance Streamable HTTP gateway.
 - `/db/INSTANCE_ID/mcp`: fixed-instance endpoint.
@@ -791,7 +791,7 @@ The `query` tool includes a read-oriented SQL guardrail, but it is not a complet
 
 The admin password, or `ADMIN_TOKEN`, protects the management API; `AUTH_TOKEN` and UI-created tokens protect MCP endpoints only. Until the admin password is set, whoever opens the UI first chooses it: set it right after the first start, or set `ADMIN_TOKEN`, wherever others can reach the port. All of them travel over plain HTTP, so reach the server from another host only through TLS (a reverse proxy or a VPN) or on a trusted network.
 
-The management API never shows a saved password or credential parameter, but it can still use them. An edited connection keeps every secret left blank, even when it now points at another host, and testing or using it sends that secret there. Whoever holds the admin password or `ADMIN_TOKEN` can therefore hand a saved database password to a server of their choosing, so guard those like the database passwords. The API can replace a connection with one that has no password; the UI cannot ([details](docs/management-ui.md#editing-a-saved-connection)).
+**Protect admin credentials like database passwords.** An admin can change the host and test the edited connection with its saved password, or save it for later use at that host. The password stays hidden in the form but is not tied to the original host. To remove it, [replace the connection through the API](docs/management-ui.md#editing-a-saved-connection).
 
 Limit each MCP token to the instances its client needs, so that a leaked token or address exposes those alone.
 
