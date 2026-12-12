@@ -47,12 +47,17 @@ export function parseDSN(value) {
     };
   }
   const u = new URL(value);
-  const query = new URLSearchParams(u.search);
-  const database =
-    type === "sqlserver"
-      ? query.get("database") || ""
-      : decodeURIComponent(u.pathname.slice(1));
-  if (type === "sqlserver") query.delete("database");
+  const query = u.searchParams;
+  let database;
+  if (type === "sqlserver") {
+    // SQL Server treats query keys case-insensitively. Remove the original
+    // spelling so building the edited URL cannot add a second database key.
+    const key = [...query.keys()].find((k) => k.toLowerCase() === "database");
+    database = key ? query.get(key) : "";
+    if (key) query.delete(key);
+  } else {
+    database = decodeURIComponent(u.pathname.slice(1));
+  }
   return {
     ...blank(type),
     host: u.hostname.replace(/^\[|\]$/g, ""),
@@ -125,7 +130,88 @@ export function newInstance() {
     dsn: "sqlite://:memory:",
     connection: { ...blank("sqlite"), sqliteMode: "memory" },
     suffix: crypto.randomUUID().replaceAll("-", "").slice(0, 3),
-    replace: true,
+  };
+}
+// editForm is the Edit dialog of a saved instance. stored is what the
+// connection route returned: the saved DSN without its secrets (dsn) and
+// whether it has any (has_secret); or, when the server cannot show the
+// connection at all, the reason (hidden), which leaves only the name and the
+// notes to edit. A DSN the form cannot read is kept as it is, with the reason
+// in parseError and no connection fields.
+export function editForm(instance, stored) {
+  const form = {
+    kind: "instance",
+    edit: true,
+    id: instance.id,
+    name: instance.name ?? "",
+    memo: instance.memo ?? "",
+    dsn: stored.dsn ?? "",
+    baseline: stored.dsn ?? "",
+    hasSecret: !!stored.has_secret,
+    hidden: stored.hidden ?? "",
+    connection: null,
+    parseError: "",
+  };
+  if (form.hidden) return form;
+  try {
+    const connection = parseDSN(form.dsn);
+    buildDSN(connection);
+    return { ...form, connection };
+  } catch (e) {
+    return { ...form, parseError: e.message };
+  }
+}
+// isDirty tells whether the connection of an Edit dialog differs from the one
+// it opened with. Only then is it sent, and with keep_secrets, so that the
+// secrets it leaves out keep their saved values.
+export function isDirty(form) {
+  return !!form.edit && form.dsn !== form.baseline;
+}
+// defaultName is the name an instance gets when its name is left blank.
+export function defaultName(form) {
+  return form.connection
+    ? suggestedName(form.connection, form.suffix || "db")
+    : form.id || "";
+}
+// checkedDSN returns the DSN of the form, or throws why it cannot be sent.
+function checkedDSN(form) {
+  if (form.parseError || !form.dsn)
+    throw Error(form.parseError || "Enter a valid connection string");
+  parseDSN(form.dsn);
+  return form.dsn;
+}
+// saveRequest is the API call that saves an instance dialog: a new instance
+// with its connection, an edit with its connection only when it changed.
+export function saveRequest(form) {
+  const name = form.name.trim() || defaultName(form);
+  if (!form.edit)
+    return {
+      path: "/instances",
+      method: "POST",
+      body: { id: form.id, name, memo: form.memo, dsn: checkedDSN(form) },
+    };
+  const body = { name, memo: form.memo };
+  if (isDirty(form)) {
+    body.dsn = checkedDSN(form);
+    body.keep_secrets = true;
+  }
+  return {
+    path: "/instances/" + encodeURIComponent(form.id),
+    method: "PATCH",
+    body,
+  };
+}
+// testRequest is the API call that tests the connection of an instance dialog:
+// the saved instance while an edit has not changed it, else the connection as
+// it would be saved, which the server completes with the saved secrets.
+export function testRequest(form) {
+  if (form.edit && !isDirty(form))
+    return { path: "/instances/" + encodeURIComponent(form.id) + "/test" };
+  return {
+    path: form.edit
+      ? "/instances/" + encodeURIComponent(form.id) + "/connection/test"
+      : "/connection/test",
+    body: { dsn: checkedDSN(form) },
   };
 }
 export const labels = {

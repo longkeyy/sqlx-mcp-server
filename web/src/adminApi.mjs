@@ -248,7 +248,7 @@ export function createAdminApi({ fetch, store, login }) {
   const request = (path, method, body) => send(path, method, body);
 
   // api sends one API call and returns its JSON reply; an error status
-  // becomes an Error with the API's message.
+  // becomes an Error with the API's message and the status.
   async function api(path, method = "GET", body) {
     const started = session;
     const response = await request(path, method, body);
@@ -256,7 +256,10 @@ export function createAdminApi({ fetch, store, login }) {
     const data = await readJSON(response);
     if (session !== started) throw new SignedOut();
     if (!response.ok)
-      throw Error(data?.error || `Request failed (${response.status})`);
+      throw Object.assign(
+        Error(data?.error || `Request failed (${response.status})`),
+        { status: response.status },
+      );
     return data ?? {};
   }
 

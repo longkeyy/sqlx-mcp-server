@@ -83,6 +83,8 @@ Environment/CLI databases are displayed as external and cannot be edited through
 the UI; they override persisted records with the same ID without overwriting them.
 SQLite management stores persist independently of business databases. Back up the
 data directory securely; DSNs are protected by filesystem permissions, not encrypted.
+The API returns no saved password, but it can send one elsewhere; see
+[Editing a saved connection](#editing-a-saved-connection).
 
 Tokens are shown only at creation and stored as digests. Next to a new token,
 the UI lists the addresses that carry it in the path, built from the address the
@@ -115,6 +117,50 @@ legacy execute-enabled credential. Stdio has no HTTP-token requirement.
 Table groups are naming heuristics, not proof of native partitions or identical
 schemas. Expand a group to choose a real object for schema inspection. Pagination
 cursors are invalidated by changes to matching metadata or filter options.
+
+### Editing a saved connection
+
+**Edit** in the UI shows a saved connection without its secrets, and saves a
+changed one without asking for them again. Scripts can do the same with these
+routes of the instance API:
+
+| Request | Result |
+|---|---|
+| `GET /api/instances/{id}/connection` | Returns the redacted `dsn` and a boolean `has_secret` indicating whether any credentials were removed. Returns 422 if the server cannot safely display the DSN. |
+| `PATCH /api/instances/{id}` | Omit `dsn` to change only `name` or `memo`. Send a nonempty `dsn` with `keep_secrets: true` to reuse saved credentials. Without that flag, a nonempty `dsn` replaces the entire connection. |
+| `POST /api/instances/{id}/connection/test` | Send `dsn` to test an edit using the same merge rules. Returns `ok`, `latency_ms` and, on failure, `error`. Neither the connection nor its recorded status changes. |
+
+For example, to change the port without retyping the password, edit the port
+in the returned `dsn` and send the resulting connection in the PATCH body:
+
+```json
+{"dsn":"postgres://alice@db.example:6432/app?sslmode=require","keep_secrets":true}
+```
+
+- Enter a new password once, either in the URL's user information or as a
+  `password`, `passwd`, `pass` or `pwd` parameter. The edit API writes a new
+  query password where the driver expects it (in user information for MySQL,
+  `password` for the other network drivers). Conflicting or malformed password
+  replacements return 400 without changing the saved connection.
+- The server restores each other [credential parameter](command-modes.md#secret-handling)
+  unless the edit supplies a nonempty value for it. SQL Server's `change password`
+  option is separate from the login password. Empty placeholders do not
+  override saved values.
+- Query parameters, including password aliases, carry over only within the
+  same driver family. The password in the URL's user information carries
+  across network drivers. SQLite neither supplies nor inherits credentials.
+
+A network DSN with a literal `#` or a `;` in the query cannot be prefilled.
+If the server cannot combine two DSNs, it returns 400 and changes nothing.
+External instances return 403 on all three routes. The saved-instance test
+and both draft tests redact passwords and recognized credential values from
+driver errors before returning or recording the result.
+
+**Check the destination before testing.** Changing the host does not disable
+password reuse. An admin can send the stored password to another host by
+testing an edit or using the connection after saving it. Protect admin
+credentials accordingly. To remove a saved password, send a complete `dsn`
+without `keep_secrets`; the UI has no option to clear it.
 
 ## Verification (2026-11-02)
 

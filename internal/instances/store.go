@@ -233,14 +233,18 @@ ON CONFLICT(id) DO NOTHING`,
 }
 
 // instancePatch carries validated optional updates; nil leaves a field as is.
+// KeepSecrets completes DSN with the stored credentials it leaves out.
 type instancePatch struct {
-	Name *string
-	Memo *string
-	DSN  *string
+	Name        *string
+	Memo        *string
+	DSN         *string
+	KeepSecrets bool
 }
 
 // update applies p to instance id. The ID never changes; replacing the DSN
-// resets the recorded connection status.
+// resets the recorded connection status. The stored credentials that
+// KeepSecrets carries over are read in the same transaction as the write, so
+// a concurrent edit cannot slip in between.
 func (m *Manager) update(ctx context.Context, id string, p instancePatch) (record, error) {
 	release, err := m.acquireWrite()
 	if err != nil {
@@ -261,9 +265,17 @@ func (m *Manager) update(ctx context.Context, id string, p instancePatch) (recor
 		if p.Memo != nil && *p.Memo != cur.Memo {
 			cur.Memo, changed = *p.Memo, true
 		}
-		if p.DSN != nil && *p.DSN != cur.DSN {
-			cur.DSN, changed = *p.DSN, true
-			cur.Status, cur.StatusError, cur.TestedAt = statusUnknown, "", 0
+		if p.DSN != nil {
+			next := *p.DSN
+			if p.KeepSecrets {
+				if next, err = keepSecrets(cur.DSN, next, "send a complete dsn without keep_secrets"); err != nil {
+					return err
+				}
+			}
+			if next != cur.DSN {
+				cur.DSN, changed = next, true
+				cur.Status, cur.StatusError, cur.TestedAt = statusUnknown, "", 0
+			}
 		}
 		if !changed {
 			rec = cur

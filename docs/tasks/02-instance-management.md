@@ -46,9 +46,12 @@ All routes are absolute. Responses are JSON, sent with
 | `GET` | `/api/instances` | 200 `{"instances":[...]}` | Empty store yields `[]`, never `null` |
 | `POST` | `/api/instances` | 201 | Body `{id,name,dsn,memo}`; `Location` header set |
 | `GET` | `/api/instances/{id}` | 200 | Single instance view |
-| `PATCH` | `/api/instances/{id}` | 200 | Partial `{id?,name?,memo?,dsn?}` |
+| `PATCH` | `/api/instances/{id}` | 200 | Partial `{id?,name?,memo?,dsn?,keep_secrets?}` |
 | `DELETE` | `/api/instances/{id}` | 204 | Also clears it as default |
 | `POST` | `/api/instances/{id}/test` | 200 | Always 200: `{ok,instance,latency_ms,error?}` |
+| `GET` | `/api/instances/{id}/connection` | 200 `{dsn,has_secret}` | Stored DSN without its secrets (`dsn.Redact`); 422 when it cannot be taken apart for certain |
+| `POST` | `/api/instances/{id}/connection/test` | 200 | Body `{dsn}`, completed with the stored secrets as `keep_secrets` would; records nothing; `{ok,latency_ms,error?}` |
+| `POST` | `/api/connection/test` | 200 | Body `{dsn}`; tests a DSN that is not saved; records nothing; `{ok,latency_ms,error?}` |
 | `GET` | `/api/settings` | 200 `{"default_instance":"id"}` | `""` when unset |
 | `PUT` | `/api/settings/default` | 200 | Body `{"instance":"id"}`; echoes the same shape |
 
@@ -93,12 +96,25 @@ Validation rules:
   a syntactically valid but unreachable instance is accepted, so it can be
   corrected later. Validation errors never echo the DSN.
 - `PATCH` with an omitted or empty `dsn` keeps the stored credential and
-  leaves the ID stable. Replacing the DSN resets the recorded status to
-  `unknown`.
+  leaves the ID stable. A new `dsn` replaces the stored one as it is, unless
+  `keep_secrets` is true: then `dsn.KeepSecrets` completes it with the stored
+  credentials it leaves out, inside the transaction that writes it, and the
+  result is validated again (it may have grown past 8192 chars). The password
+  in the userinfo and its `password`/`passwd`/`pass`/`pwd` parameters count as
+  one credential; each other credential parameter is independent. An edit
+  may supply only one nonempty login password. New aliases are converted to
+  the driver's login field. Saved query parameters retain their relative order
+  and carry over only within the same driver family. The userinfo
+  password carries across network drivers. SQLite inherits no credentials.
+  A merge that cannot safely split a network DSN (literal `#` anywhere or
+  `;` in the query) returns 400. `keep_secrets` without a `dsn` does nothing.
+  Changing the stored DSN resets the recorded status to
+  `unknown`; a `dsn` that completes to the stored one does not.
 
-Routing: `/api/instances/{id}/objects*` and any deeper path return 404 from
-this module. The integration adapter (task 03) owns those routes and must
-mount them more specifically than `/api/instances/`.
+Routing: under `/api/instances/{id}/` this module serves `test`, `connection`
+and `connection/test`. `/api/instances/{id}/objects*` and any other deeper
+path return 404 from this module. The integration adapter (task 03) owns
+those routes and must mount them more specifically than `/api/instances/`.
 
 ## Storage
 
@@ -137,10 +153,23 @@ sqlite_master`) → close. It never mutates the user's schema or data.
   replaced with `***`, whitespace collapsed, and the text truncated to 300
   bytes. Original driver errors are never logged with the DSN attached.
 
+`POST /api/connection/test` and `POST /api/instances/{id}/connection/test`
+run the same probe for a DSN that is not saved, and record nothing. All three
+routes use `dsn.RedactError` before formatting driver errors. The saved test
+records only the sanitized message. The API also redacts previously recorded
+errors against the current DSN before returning `last_error`.
+
 ## Security
 
-- HTTP responses never contain a DSN or password, including validation
-  errors, test results and `last_error`.
+- HTTP responses never contain a stored password, including validation
+  errors, test results and `last_error`. The only DSN in a response is the one
+  `GET /api/instances/{id}/connection` returns, without its password and
+  credential parameters.
+- `keep_secrets` and the draft test put stored credentials into a DSN whose
+  host, port and type the caller chose. Whoever holds the admin credential can
+  therefore send a stored password to a server of their choosing. This is the
+  accepted cost of "a blank password keeps the saved one"; there is
+  deliberately no check that the destination stayed the same.
 - The module has no rule about `Origin`. `cmd/sql-mcp` serves the API behind
   the admin token (`internal/adminauth`), which only the `Authorization`
   header can carry, so a page on another site cannot call it. The first

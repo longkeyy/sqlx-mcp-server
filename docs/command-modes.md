@@ -480,13 +480,19 @@ the same and says what it did.
 ## Secret handling
 
 - `dsn.Mask` masks the userinfo password and the values of credential query
-  parameters (`password`, `passwd`, `pass`, `pwd`, `sslpassword`, `secret`,
-  `client_secret`, `token`, `access_token`, `auth_token`, `api_key`,
-  `apikey`). It is used for connection logs.
+  parameters (`password`, `passwd`, `pass`, `pwd`, `change password`,
+  `sslpassword`, `secret`, `client_secret`, `token`, `access_token`,
+  `auth_token`, `api_key`, `apikey`). Logs, error redaction and the Edit
+  view match decoded names without regard to case or surrounding whitespace.
 - `dsn.RedactError` replaces the raw DSN, its password (decoded and
   percent-encoded) and those query values with `***` in an error message,
   while keeping `errors.Is` and `errors.As` working. Connection and DSN
   parsing errors are wrapped with it where they are created.
+- `dsn.Redact` removes the password and nonempty credential parameters before
+  the UI loads a saved connection. `dsn.KeepSecrets` restores omitted values
+  on save or test. It can reuse a password even at a different host; see
+  [Editing a saved connection](management-ui.md#editing-a-saved-connection)
+  for the merge rules and driver boundaries.
 - Duplicate `DB_{ID}_URL` ids are reported by variable name, never by value.
 - Tokens are shown once, at creation, and stored as SHA-256 digests.
 - `serve` does not log the path or query of an MCP request, so a token in
@@ -564,8 +570,11 @@ other. The routes are assembled by two helpers that the tests use as well:
     - `/api/admin/logout` and `/api/admin/password`;
     - `/api/tokens` on the token store;
     - `/api/instances`, `/api/settings` and `/api/connection/test` on the
-      instance manager, except `/api/instances/{id}/objects`, which the
-      router serves through calls that cannot run SQL;
+      instance manager. [Editing a saved connection](management-ui.md#editing-a-saved-connection)
+      uses `GET /api/instances/{id}/connection`, `PATCH /api/instances/{id}`
+      with `keep_secrets` and `POST /api/instances/{id}/connection/test`.
+      The router handles `/api/instances/{id}/objects` separately through
+      calls that cannot run SQL;
     - a JSON 404 for any other `/api/` path;
   - `/mcp`, `/sse`, `/message` and `/db/` behind `tokens.Middleware`;
   - `/t/` behind `tokens.PathMiddleware`, which hands the request to the

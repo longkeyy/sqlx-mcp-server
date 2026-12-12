@@ -144,7 +144,8 @@ func parseCreate(req createRequest) (instanceInput, error) {
 }
 
 // parsePatch validates a partial update for the instance at pathID. An
-// omitted or empty dsn leaves the stored secret untouched.
+// omitted or empty dsn leaves the stored secret untouched, and so keep_secrets
+// only counts together with a new dsn.
 func parsePatch(pathID string, req patchRequest) (instancePatch, error) {
 	var patch instancePatch
 	if req.ID != nil {
@@ -179,6 +180,22 @@ func parsePatch(pathID string, req patchRequest) (instancePatch, error) {
 			return instancePatch{}, err
 		}
 		patch.DSN = &value
+		patch.KeepSecrets = req.KeepSecrets
 	}
 	return patch, nil
+}
+
+// keepSecrets completes next with the stored credentials it leaves out (see
+// dsn.KeepSecrets) and checks the result like any new DSN: it may have grown
+// past the length limit. When the two cannot be combined, the error ends with
+// hint, the way around it. Neither DSN is echoed in the error.
+func keepSecrets(stored, next, hint string) (string, error) {
+	merged, err := dsn.KeepSecrets(stored, next)
+	if err == dsn.ErrInvalidPassword {
+		return "", invalidf("%s", err)
+	}
+	if err != nil {
+		return "", invalidf("dsn cannot be combined with the saved credentials; %s", hint)
+	}
+	return validateDSN(merged)
 }

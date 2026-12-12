@@ -54,7 +54,7 @@ func (m *Manager) serveTest(w http.ResponseWriter, r *http.Request, id string) {
 	ok := probeErr == nil
 	message := ""
 	if !ok {
-		message = sanitizeMessage(probeErr.Error(), rec.DSN)
+		message = probeMessage(probeErr, rec.DSN)
 	}
 
 	// Persist the outcome even when the caller disconnected: the status is
@@ -163,10 +163,15 @@ var (
 	spacePattern          = regexp.MustCompile(`\s+`)
 )
 
-// sanitizeMessage turns a raw driver error into a short, single-line message
-// that is safe to return over HTTP. rawDSN supplies the credential values to
-// scrub, but is never echoed itself.
-func sanitizeMessage(message, rawDSN string) string {
+// probeMessage scrubs driver errors before either returning or recording them.
+// Use the same credential names as the Edit view, including query options.
+func probeMessage(err error, rawDSN string) string {
+	return sanitizeMessage(dsn.RedactError(err, rawDSN).Error())
+}
+
+// sanitizeMessage formats a redacted error and masks credential-shaped text
+// even when the driver used a different connection string.
+func sanitizeMessage(message string) string {
 	clean := spacePattern.ReplaceAllString(strings.TrimSpace(message), " ")
 	if clean == "" {
 		return "connection failed"
@@ -174,49 +179,7 @@ func sanitizeMessage(message, rawDSN string) string {
 	clean = urlUserInfoPattern.ReplaceAllString(clean, "$1:***@")
 	clean = driverUserInfoPattern.ReplaceAllString(clean, "$1:***@$2(")
 	clean = maskKeyValue.ReplaceAllString(clean, "$1=***")
-	for _, secret := range dsnSecrets(rawDSN) {
-		forms := []string{secret, url.QueryEscape(secret), url.PathEscape(secret)}
-		for _, form := range forms {
-			if len(form) >= 3 {
-				clean = strings.ReplaceAll(clean, form, "***")
-			}
-		}
-	}
 	return truncateMessage(clean)
-}
-
-// dsnSecrets collects the credential values that may appear verbatim in a
-// driver error for this DSN.
-func dsnSecrets(rawDSN string) []string {
-	rawDSN = strings.TrimSpace(rawDSN)
-	if rawDSN == "" {
-		return nil
-	}
-	var out []string
-	add := func(v string) {
-		if v == "" {
-			return
-		}
-		for _, existing := range out {
-			if existing == v {
-				return
-			}
-		}
-		out = append(out, v)
-	}
-	if u, err := url.Parse(rawDSN); err == nil {
-		if u.User != nil {
-			if pw, ok := u.User.Password(); ok {
-				add(pw)
-			}
-		}
-		for _, key := range []string{"password", "passwd", "pwd"} {
-			for _, v := range u.Query()[key] {
-				add(v)
-			}
-		}
-	}
-	return out
 }
 
 // truncateMessage bounds a sanitized message without splitting a rune.
@@ -242,31 +205,70 @@ func formatUnix(seconds int64) string {
 // servePreviewTest tests an unsaved connection without creating an instance or
 // recording status. The same timeout and redaction rules apply as saved probes.
 func (m *Manager) servePreviewTest(w http.ResponseWriter, r *http.Request) {
+	value, ok := m.decodeDraft(w, r)
+	if !ok {
+		return
+	}
+	m.probeDraft(w, r, value)
+}
+
+// serveDraftTest tests an edit of a saved connection the way saving it with
+// keep_secrets would complete it: with the saved credentials it leaves out.
+// Like the preview test it records nothing, because the outcome belongs to a
+// DSN that is not saved.
+func (m *Manager) serveDraftTest(w http.ResponseWriter, r *http.Request, id string) {
+	value, ok := m.decodeDraft(w, r)
+	if !ok {
+		return
+	}
+	rec, err := m.get(r.Context(), id)
+	if err != nil {
+		m.writeError(w, r, err)
+		return
+	}
+	value, err = keepSecrets(rec.DSN, value, "test a complete dsn with POST /api/connection/test")
+	if err != nil {
+		m.writeError(w, r, err)
+		return
+	}
+	m.probeDraft(w, r, value)
+}
+
+// decodeDraft reads the {"dsn": ...} body of a test that records nothing. On
+// failure it has written the error response.
+func (m *Manager) decodeDraft(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var input struct {
 		DSN string `json:"dsn"`
 	}
 	if err := decodeBody(w, r, &input); err != nil {
 		m.writeError(w, r, err)
-		return
+		return "", false
 	}
 	value, err := validateDSN(input.DSN)
 	if err != nil {
 		m.writeError(w, r, err)
-		return
+		return "", false
 	}
+	return value, true
+}
+
+// probeDraft probes value and answers with the outcome. The error is cleaned
+// of every credential value sent (dsn.RedactError knows them all), not only of
+// passwords: a draft may carry saved secrets to a server that repeats them.
+func (m *Manager) probeDraft(w http.ResponseWriter, r *http.Request, value string) {
 	timeout := m.testTimeout
 	if timeout <= 0 {
 		timeout = defaultTestTimeout
 	}
 	start := time.Now()
-	err = runProbe(r.Context(), value, timeout)
+	err := runProbe(r.Context(), value, timeout)
 	response := struct {
 		OK        bool   `json:"ok"`
 		LatencyMS int64  `json:"latency_ms"`
 		Error     string `json:"error,omitempty"`
 	}{OK: err == nil, LatencyMS: time.Since(start).Milliseconds()}
 	if err != nil {
-		response.Error = sanitizeMessage(err.Error(), value)
+		response.Error = probeMessage(err, value)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

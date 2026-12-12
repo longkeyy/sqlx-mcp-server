@@ -35,10 +35,11 @@ import {
 } from "./adminApi.mjs";
 import { createSignIn, loadStatus } from "./adminSession.mjs";
 import {
+  defaultName,
+  editForm,
+  isDirty,
   newInstance,
-  buildDSN,
-  parseDSN,
-  suggestedName,
+  saveRequest,
 } from "./connection.mjs";
 import React, { useState as S, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -133,6 +134,12 @@ function App() {
   }
   const savingRef = useRef(false);
   const [saving, savingState] = S(false);
+  // A later dialog or navigation supersedes a pending Edit, even if the
+  // other dialog has already closed by the time the response arrives.
+  const editTurn = useRef(0);
+  function cancelEditLoad() {
+    editTurn.current++;
+  }
   const [view, V] = S(location.pathname === "/tokens" ? "tokens" : "instances"),
     [instances, I] = S([]),
     [tokens, T] = S([]),
@@ -161,6 +168,7 @@ function App() {
   // signOut forgets the session and everything loaded with it. Replies to
   // requests still in flight are dropped, so nothing comes back on screen.
   function signOut() {
+    cancelEditLoad();
     forgetToken();
     adminTurn.current++;
     setAdmin(null);
@@ -176,6 +184,24 @@ function App() {
     CL(null);
     Q(null);
     run(start);
+  }
+  // openEdit opens the Edit dialog of an instance with its saved connection,
+  // which the server shows without its secrets. A connection it cannot show
+  // that way leaves the name and the notes to edit. The dialog does not open
+  // over another one opened meanwhile.
+  async function openEdit(i) {
+    const turn = ++editTurn.current;
+    let stored;
+    try {
+      stored = await api(
+        "/instances/" + encodeURIComponent(i.id) + "/connection",
+      );
+    } catch (e) {
+      if (turn !== editTurn.current) return;
+      if (e.status !== 422) throw e;
+      stored = { hidden: e.message };
+    }
+    if (turn === editTurn.current) F((open) => open ?? editForm(i, stored));
   }
   async function load() {
     const [a, b, c] = await Promise.all([
@@ -195,6 +221,7 @@ function App() {
   }
   useEffect(() => {
     const back = () => {
+      cancelEditLoad();
       V(location.pathname === "/tokens" ? "tokens" : "instances");
       B(null);
       CL(null);
@@ -207,6 +234,7 @@ function App() {
     return () => window.removeEventListener("popstate", back);
   }, []);
   function nav(v) {
+    cancelEditLoad();
     V(v);
     B(null);
     CL(null);
@@ -255,6 +283,7 @@ function App() {
               label="Change password"
               icon={<PasswordIcon />}
               onClick={() => {
+                cancelEditLoad();
                 setChanged(false);
                 setChanging(true);
               }}
@@ -306,7 +335,10 @@ function App() {
             data-testid="instance-add"
             label="Add instance"
             icon={<AddIcon />}
-            onClick={() => F(newInstance())}
+            onClick={() => {
+              cancelEditLoad();
+              F(newInstance());
+            }}
           />
           <section>
             {instances.map((i) => (
@@ -363,9 +395,7 @@ function App() {
                     label="Edit"
                     icon={<EditIcon />}
                     disabled={i.source && i.source !== "managed"}
-                    onClick={() =>
-                      F({ ...i, kind: "instance", edit: true, dsn: "" })
-                    }
+                    onClick={() => run(() => openEdit(i))}
                   />
                   <IconButton
                     danger
@@ -373,9 +403,10 @@ function App() {
                     label="Delete"
                     icon={<DeleteIcon />}
                     disabled={i.source && i.source !== "managed"}
-                    onClick={() =>
-                      X({ path: "/instances/" + i.id, instance: true })
-                    }
+                    onClick={() => {
+                      cancelEditLoad();
+                      X({ path: "/instances/" + i.id, instance: true });
+                    }}
                   />
                 </Space>
               </Card>
@@ -543,32 +574,8 @@ function App() {
                   });
                   Q(r);
                 } else {
-                  const { kind, edit, dsn, ...rest } = form;
-                  const connectionDSN = !edit || form.replace ? dsn : undefined;
-                  if (
-                    (!edit || form.replace) &&
-                    (!connectionDSN || form.parseError)
-                  )
-                    throw Error(
-                      form.parseError || "Enter a valid connection string",
-                    );
-                  if (connectionDSN) parseDSN(connectionDSN);
-                  const name =
-                    rest.name.trim() ||
-                    (connectionDSN
-                      ? suggestedName(
-                          parseDSN(connectionDSN),
-                          form.suffix || "db",
-                        )
-                      : rest.id);
-                  const body = { name, memo: rest.memo };
-                  if (!edit) body.id = rest.id;
-                  if (connectionDSN) body.dsn = connectionDSN;
-                  await api(
-                    "/instances" + (edit ? "/" + rest.id : ""),
-                    edit ? "PATCH" : "POST",
-                    body,
-                  );
+                  const { path, method, body } = saveRequest(form);
+                  await api(path, method, body);
                 }
                 F(null);
                 await load();
@@ -594,11 +601,7 @@ function App() {
               {form.kind === "instance" ? "Instance name" : "Token name"}
               <Input
                 required={form.kind === "token"}
-                placeholder={
-                  form.kind === "instance" && form.connection
-                    ? suggestedName(form.connection, form.suffix || "db")
-                    : ""
-                }
+                placeholder={form.kind === "instance" ? defaultName(form) : ""}
                 data-testid={form.kind + "-name"}
                 value={form.name}
                 onChange={(e) => F({ ...form, name: e.target.value })}
@@ -668,7 +671,7 @@ function App() {
               loading={saving}
               disabled={
                 form.kind === "instance" &&
-                (!form.edit || form.replace) &&
+                (!form.edit || isDirty(form)) &&
                 (!form.dsn || !!form.parseError)
               }
               data-testid={form.kind + "-save"}

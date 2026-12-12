@@ -27,12 +27,16 @@ type createRequest struct {
 }
 
 // patchRequest is the JSON body of PATCH /api/instances/{id}. Absent fields
-// are left untouched; an empty dsn also keeps the stored credential.
+// are left untouched; an empty dsn also keeps the stored credential. A new dsn
+// replaces the stored one as it is, unless keep_secrets asks to complete it
+// with the stored credentials it leaves out (dsn.KeepSecrets): that is how an
+// edit started from GET /api/instances/{id}/connection keeps the password.
 type patchRequest struct {
-	ID   *string `json:"id"`
-	Name *string `json:"name"`
-	Memo *string `json:"memo"`
-	DSN  *string `json:"dsn"`
+	ID          *string `json:"id"`
+	Name        *string `json:"name"`
+	Memo        *string `json:"memo"`
+	DSN         *string `json:"dsn"`
+	KeepSecrets bool    `json:"keep_secrets"`
 }
 
 // defaultRequest is the JSON body of PUT /api/settings/default.
@@ -42,7 +46,8 @@ type defaultRequest struct {
 
 // instanceView is the HTTP representation of an instance. It deliberately has
 // no DSN, host, user or password field, and its shape is also used for the
-// create and patch responses.
+// create and patch responses. GET /api/instances/{id}/connection is the one
+// route that shows a stored DSN, and only without its secrets.
 type instanceView struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
@@ -58,6 +63,14 @@ type instanceView struct {
 	MaxIdleConns int    `json:"max_idle_conns"`
 	CreatedAt    string `json:"created_at,omitempty"`
 	UpdatedAt    string `json:"updated_at,omitempty"`
+}
+
+// connectionView is the body of GET /api/instances/{id}/connection: the stored
+// DSN without its password and credential parameters (dsn.Redact), and whether
+// it had any. An edit sent back with keep_secrets gets them again.
+type connectionView struct {
+	DSN       string `json:"dsn"`
+	HasSecret bool   `json:"has_secret"`
 }
 
 type listResponse struct {
@@ -141,6 +154,28 @@ func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodNotAllowed(w, http.MethodGet+", "+http.MethodPatch+", "+http.MethodDelete)
 		}
+	case "connection":
+		id, valid := lookupID(id)
+		if !valid {
+			m.writeError(w, r, notFound(id))
+			return
+		}
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		m.serveConnection(w, r, id)
+	case "connection-test":
+		id, valid := lookupID(id)
+		if !valid {
+			m.writeError(w, r, notFound(id))
+			return
+		}
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		m.serveDraftTest(w, r, id)
 	case "test":
 		id, valid := lookupID(id)
 		if !valid {
@@ -193,6 +228,12 @@ func parseRoute(path string) (route, id string, ok bool) {
 	if rest == "" {
 		return "", "", false
 	}
+	if tail, found := strings.CutSuffix(rest, "/connection/test"); found && tail != "" && !strings.Contains(tail, "/") {
+		return "connection-test", tail, true
+	}
+	if tail, found := strings.CutSuffix(rest, "/connection"); found && tail != "" && !strings.Contains(tail, "/") {
+		return "connection", tail, true
+	}
 	if tail, isTest := strings.CutSuffix(rest, "/test"); isTest {
 		if tail == "" || strings.Contains(tail, "/") {
 			return "", "", false
@@ -231,6 +272,23 @@ func (m *Manager) serveGet(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	writeJSON(w, http.StatusOK, newInstanceView(rec))
+}
+
+// serveConnection shows the stored DSN of a managed instance without its
+// secrets, for an edit form to start from. A DSN that dsn.Redact cannot take
+// apart for sure is not shown at all.
+func (m *Manager) serveConnection(w http.ResponseWriter, r *http.Request, id string) {
+	rec, err := m.get(r.Context(), id)
+	if err != nil {
+		m.writeError(w, r, err)
+		return
+	}
+	shown, hasSecret, err := dsn.Redact(rec.DSN)
+	if err != nil {
+		m.writeError(w, r, httpError{status: http.StatusUnprocessableEntity, message: "this connection cannot be shown without its secrets; replace it with a complete dsn"})
+		return
+	}
+	writeJSON(w, http.StatusOK, connectionView{DSN: shown, HasSecret: hasSecret})
 }
 
 func (m *Manager) serveCreate(w http.ResponseWriter, r *http.Request) {
@@ -325,15 +383,15 @@ func newInstanceView(rec record) instanceView {
 		Dialect:      dialect,
 		Source:       sourceManaged,
 		Status:       rec.Status,
-		LastError:    sanitizeMessage(rec.StatusError, ""),
 		IsDefault:    rec.IsDefault,
 		MaxOpenConns: rec.MaxOpenConns,
 		MaxIdleConns: rec.MaxIdleConns,
 		CreatedAt:    formatUnix(rec.CreatedAt),
 		UpdatedAt:    formatUnix(rec.UpdatedAt),
 	}
-	if rec.Status == statusUnknown && rec.StatusError == "" {
-		view.LastError = ""
+	if rec.StatusError != "" {
+		// Records written by older versions may use narrower redaction rules.
+		view.LastError = probeMessage(errors.New(rec.StatusError), rec.DSN)
 	}
 	if rec.TestedAt > 0 {
 		view.TestedAt = formatUnix(rec.TestedAt)

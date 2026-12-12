@@ -11,21 +11,22 @@ import (
 const minSecretLength = 3
 
 // sensitiveQueryParams are query parameters whose values are credentials. The
-// comparison is case-insensitive; keys are matched after percent-decoding but
-// kept exactly as written when the DSN is rebuilt.
+// comparison ignores case and surrounding whitespace after URL decoding.
+// Keys are kept exactly as written when the DSN is rebuilt.
 var sensitiveQueryParams = map[string]bool{
-	"password":      true,
-	"passwd":        true,
-	"pass":          true,
-	"pwd":           true,
-	"sslpassword":   true,
-	"secret":        true,
-	"client_secret": true,
-	"token":         true,
-	"access_token":  true,
-	"auth_token":    true,
-	"api_key":       true,
-	"apikey":        true,
+	"password":        true,
+	"change password": true,
+	"passwd":          true,
+	"pass":            true,
+	"pwd":             true,
+	"sslpassword":     true,
+	"secret":          true,
+	"client_secret":   true,
+	"token":           true,
+	"access_token":    true,
+	"auth_token":      true,
+	"api_key":         true,
+	"apikey":          true,
 }
 
 // Mask returns a copy of a DSN safe to log. It masks the password in the
@@ -116,7 +117,7 @@ func maskQuery(query string) string {
 	parts := strings.Split(query, "&")
 	for i, part := range parts {
 		key, _, hasValue := strings.Cut(part, "=")
-		if !hasValue || !isSensitiveKey(key) {
+		if !hasValue || sensitiveKey(key) == "" {
 			continue
 		}
 		parts[i] = key + "=***"
@@ -124,12 +125,18 @@ func maskQuery(query string) string {
 	return strings.Join(parts, "&")
 }
 
-func isSensitiveKey(rawKey string) bool {
+// sensitiveKey returns the shared name used by masking, editing and error
+// redaction. lib/pq ignores whitespace around option names after decoding.
+func sensitiveKey(rawKey string) string {
 	key, err := url.QueryUnescape(rawKey)
 	if err != nil {
 		key = rawKey
 	}
-	return sensitiveQueryParams[strings.ToLower(key)]
+	key = strings.ToLower(strings.TrimSpace(key))
+	if sensitiveQueryParams[key] {
+		return key
+	}
+	return ""
 }
 
 // secretsFor lists the exact strings that must not appear in an error: the raw
@@ -142,21 +149,25 @@ func secretsFor(raw string) []string {
 	}
 
 	secrets := []string{raw}
-	if password := userinfoPassword(raw); password != "" {
-		secrets = append(secrets, password, url.QueryEscape(password), url.PathEscape(password))
+	if encoded := userinfoPassword(raw); encoded != "" {
+		secrets = append(secrets, encoded)
+		// Unlike a query value, a literal '+' in userinfo is not a space.
+		if password, err := url.PathUnescape(encoded); err == nil {
+			secrets = append(secrets, password, url.QueryEscape(password), url.PathEscape(password))
+		}
 	}
 	if _, rest, hasScheme := strings.Cut(raw, "://"); hasScheme {
 		if _, query, hasQuery := strings.Cut(rest, "?"); hasQuery {
 			for _, part := range strings.Split(query, "&") {
 				key, value, hasValue := strings.Cut(part, "=")
-				if !hasValue || value == "" || !isSensitiveKey(key) {
+				if !hasValue || value == "" || sensitiveKey(key) == "" {
 					continue
 				}
 				decoded, err := url.QueryUnescape(value)
 				if err != nil {
 					decoded = value
 				}
-				secrets = append(secrets, decoded)
+				secrets = append(secrets, value, decoded, url.QueryEscape(decoded), url.PathEscape(decoded))
 			}
 		}
 	}
@@ -179,26 +190,18 @@ func secretsFor(raw string) []string {
 	return filtered
 }
 
-// userinfoPassword extracts the decoded password from a DSN, or "" when it has
-// none. It mirrors the split used by Mask so both agree on the userinfo range.
+// userinfoPassword extracts the password as written. A URL path may itself
+// contain '@'; only the authority can contain user information.
 func userinfoPassword(raw string) string {
 	_, rest, hasScheme := strings.Cut(raw, "://")
 	if !hasScheme {
 		rest = raw
+	} else if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
 	}
-	base, _, _ := strings.Cut(rest, "?")
-	at := strings.LastIndex(base, "@")
-	if at < 0 {
-		return ""
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		_, password, _ := strings.Cut(rest[:at], ":")
+		return password
 	}
-	userinfo := base[:at]
-	colon := strings.Index(userinfo, ":")
-	if colon < 0 {
-		return ""
-	}
-	password := userinfo[colon+1:]
-	if decoded, err := url.QueryUnescape(password); err == nil {
-		return decoded
-	}
-	return password
+	return ""
 }

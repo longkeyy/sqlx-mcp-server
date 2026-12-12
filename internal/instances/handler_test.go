@@ -124,8 +124,27 @@ func TestHTTPResponsesNeverContainSecrets(t *testing.T) {
 	checkNoSecret(t, "list", rec.Body.String(), password)
 	checkNoSecret(t, "list", rec.Body.String(), "postgres://")
 
+	rec = request(t, m, http.MethodGet, "/api/instances/alpha/connection", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("connection status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	checkNoSecret(t, "connection", rec.Body.String(), password)
+
 	rec = request(t, m, http.MethodPatch, "/api/instances/alpha", `{"memo":"changed"}`, nil)
 	checkNoSecret(t, "patch", rec.Body.String(), password)
+
+	rec = request(t, m, http.MethodPatch, "/api/instances/alpha", `{"dsn":"postgres://admin@db.example:5432/app?sslmode=disable&application_name=x","keep_secrets":true}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch keep_secrets status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	checkNoSecret(t, "patch keep_secrets", rec.Body.String(), password)
+
+	// Neither does the test of an edit, which is completed with the password.
+	rec = request(t, m, http.MethodPost, "/api/instances/alpha/connection/test", `{"dsn":"postgres://admin@db.example:5432/app?sslmode=disable"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft test status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	checkNoSecret(t, "draft test", rec.Body.String(), password)
 
 	// A failed test on an unreachable host must not echo credentials either.
 	rec = request(t, m, http.MethodPost, "/api/instances/alpha/test", `{}`, nil)
@@ -336,7 +355,7 @@ func TestSanitizeMessage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sanitizeMessage(tc.input, dsn)
+			got := sanitizeMessage(tc.input)
 			for _, s := range tc.secret {
 				if strings.Contains(got, s) {
 					t.Fatalf("sanitized message still contains %q: %s", s, got)
@@ -351,10 +370,10 @@ func TestSanitizeMessage(t *testing.T) {
 	}
 
 	long := strings.Repeat("x", 5000)
-	if got := sanitizeMessage(long, ""); len(got) > 400 {
+	if got := sanitizeMessage(long); len(got) > 400 {
 		t.Fatalf("sanitized message too long: %d bytes", len(got))
 	}
-	if got := sanitizeMessage("   ", ""); got == "" {
+	if got := sanitizeMessage("   "); got == "" {
 		t.Fatal("empty message should fall back to a generic description")
 	}
 }
