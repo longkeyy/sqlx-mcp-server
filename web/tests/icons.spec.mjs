@@ -55,7 +55,12 @@ async function mockApi(page, { requireToken = false } = {}) {
     else if (u.pathname === "/api/settings")
       data = { default_instance: defaultInstance };
     else if (u.pathname === "/api/connection/test") data = { ok: true };
-    else if (u.pathname === "/api/instances/app/test") data = { ok: true };
+    else if (u.pathname === "/api/instances/app/connection")
+      data = { dsn: "postgres://admin@db.internal:5432/app", has_secret: true };
+    else if (u.pathname === "/api/instances/down/connection") {
+      status = 422;
+      data = { error: "this connection cannot be shown without its secrets" };
+    } else if (u.pathname === "/api/instances/app/test") data = { ok: true };
     else if (u.pathname === "/api/instances/down/test")
       data = { ok: false, error: refused };
     else if (u.pathname === "/api/instances/app/objects")
@@ -758,9 +763,10 @@ test("the notices of the connection form carry an icon", async ({ page }) => {
   await expect(iconsIn(problem)).toHaveCount(1);
   await closeDialog(page);
 
-  await page.getByTestId("instance-row-app").getByTestId("instance-edit").click();
+  // A connection the server cannot show leaves only the name and notes.
+  await page.getByTestId("instance-row-down").getByTestId("instance-edit").click();
   await dialogOpen(page);
-  const keep = dialog.locator(".ant-alert", { hasText: "Keep existing connection" });
-  await expect(keep).toBeVisible();
-  await expect(iconsIn(keep)).toHaveCount(1);
+  const hidden = dialog.getByTestId("connection-hidden");
+  await expect(hidden).toBeVisible();
+  await expect(iconsIn(hidden)).toHaveCount(1);
 });

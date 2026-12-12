@@ -887,3 +887,16 @@ test("storageTokenStore keeps the token under one key", () => {
     assert.equal(fallback.get(), "");
   }
 });
+
+test("an error says the status of the reply", async () => {
+  const { api } = createAdminApi({
+    fetch: async () => jsonResponse(422, { error: "cannot be shown" }),
+    store: memoryStore(),
+    login: prompter().login,
+  });
+  await assert.rejects(api("/instances/app/connection"), (error) => {
+    assert.equal(error.message, "cannot be shown");
+    assert.equal(error.status, 422);
+    return true;
+  });
+});

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Input, Radio, Popover, Switch, Alert, Button, Tag, Space } from "antd";
+import { Input, Radio, Popover, Alert, Button, Tag, Space } from "antd";
 import {
   optionHint,
   ports,
@@ -11,7 +11,8 @@ import {
   withParam,
   optionsFor,
   liveConnection,
-  suggestions,
+  isDirty,
+  testRequest,
 } from "./connection.mjs";
 import IconButton from "./IconButton.jsx";
 import {
@@ -29,14 +30,15 @@ import {
   UserIcon,
 } from "./icons.jsx";
 // request sends a management API call and returns the response; see
-// adminApi.mjs.
+// adminApi.mjs. An Edit dialog (see editForm) shows the saved connection
+// without its secrets: whatever of them it leaves blank keeps its saved value.
 export default function ConnectionFields({ form, set, request }) {
   const c = form.connection || blank();
   const [result, R] = useState(null),
     [loading, L] = useState(false),
     [picker, P] = useState(false);
   const serial = useRef(0);
-  const target = form.edit && !form.replace ? "existing:" + form.id : form.dsn;
+  const target = form.edit && !isDirty(form) ? "existing:" + form.id : form.dsn;
   useEffect(() => {
     serial.current++;
     R(null);
@@ -44,7 +46,7 @@ export default function ConnectionFields({ form, set, request }) {
     return () => {
       serial.current++;
     };
-  }, [target, form.replace]);
+  }, [target]);
   const change = (next) => {
     serial.current++;
     R(null);
@@ -61,19 +63,8 @@ export default function ConnectionFields({ form, set, request }) {
     L(true);
     R(null);
     try {
-      const unchanged = form.edit && !form.replace;
-      if (!unchanged) {
-        if (form.parseError || !form.dsn)
-          throw Error(form.parseError || "Enter a valid connection string");
-        parseDSN(form.dsn);
-      }
-      const response = await request(
-        unchanged
-          ? "/instances/" + encodeURIComponent(form.id) + "/test"
-          : "/connection/test",
-        "POST",
-        unchanged ? undefined : { dsn: form.dsn },
-      );
+      const { path, body } = testRequest(form);
+      const response = await request(path, "POST", body);
       const data = await response.json();
       if (id !== serial.current) return;
       R(
@@ -89,34 +80,16 @@ export default function ConnectionFields({ form, set, request }) {
   }
   return (
     <>
-      {form.edit && (
-        <>
-          <Alert
-            showIcon
-            message="Keep existing connection. Replacing requires full credentials."
-          />
-          <label>
-            Replace connection{" "}
-            <Switch
-              aria-label="Replace connection"
-              data-testid="connection-replace"
-              checked={!!form.replace}
-              onChange={(replace) => {
-                serial.current++;
-                set({
-                  ...form,
-                  replace,
-                  ...liveConnection({
-                    ...blank("sqlite"),
-                    sqliteMode: "memory",
-                  }),
-                });
-              }}
-            />
-          </label>
-        </>
+      {form.hidden && (
+        <Alert
+          showIcon
+          type="info"
+          data-testid="connection-hidden"
+          message="This connection cannot be shown without its secrets."
+          description="Name and notes can still be changed. Replace the connection through the API."
+        />
       )}
-      {(!form.edit || form.replace) && (
+      {!form.hidden && form.connection && (
         <>
           <label>Database type</label>
           <Popover
@@ -241,10 +214,18 @@ export default function ConnectionFields({ form, set, request }) {
                 <label key={key}>
                   {label}
                   {key === "password" ? (
+                    // A browser must not fill in a password it saved for this
+                    // site: left blank, the saved one is kept.
                     <Input.Password
                       aria-label={label}
                       data-testid={"connection-" + key}
                       prefix={icon}
+                      autoComplete="new-password"
+                      placeholder={
+                        form.edit && form.hasSecret
+                          ? "Leave blank to keep the saved credentials"
+                          : undefined
+                      }
                       value={c[key]}
                       onChange={(e) => update(key, e.target.value)}
                     />
@@ -323,6 +304,10 @@ export default function ConnectionFields({ form, set, request }) {
               characters.
             </p>
           </details>
+        </>
+      )}
+      {!form.hidden && (
+        <>
           <label>
             Connection string (paste here)
             <Input
@@ -345,6 +330,12 @@ export default function ConnectionFields({ form, set, request }) {
               }}
             />
           </label>
+          {form.edit && form.hasSecret && (
+            <p data-testid="connection-secret-note">
+              Saved secrets are not shown. Left out, they keep their saved
+              values.
+            </p>
+          )}
           {form.parseError && (
             <Alert type="error" showIcon message={form.parseError} />
           )}
@@ -356,7 +347,7 @@ export default function ConnectionFields({ form, set, request }) {
         icon={<TestIcon />}
         loading={loading}
         disabled={
-          (!form.edit || form.replace) && (!form.dsn || !!form.parseError)
+          (!form.edit || isDirty(form)) && (!form.dsn || !!form.parseError)
         }
         onClick={testConnection}
       />
