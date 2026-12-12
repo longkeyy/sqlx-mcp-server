@@ -47,12 +47,17 @@ export function parseDSN(value) {
     };
   }
   const u = new URL(value);
-  const query = new URLSearchParams(u.search);
-  const database =
-    type === "sqlserver"
-      ? query.get("database") || ""
-      : decodeURIComponent(u.pathname.slice(1));
-  if (type === "sqlserver") query.delete("database");
+  const query = u.searchParams;
+  let database;
+  if (type === "sqlserver") {
+    // SQL Server treats query keys case-insensitively. Remove the original
+    // spelling so building the edited URL cannot add a second database key.
+    const key = [...query.keys()].find((k) => k.toLowerCase() === "database");
+    database = key ? query.get(key) : "";
+    if (key) query.delete(key);
+  } else {
+    database = decodeURIComponent(u.pathname.slice(1));
+  }
   return {
     ...blank(type),
     host: u.hostname.replace(/^\[|\]$/g, ""),

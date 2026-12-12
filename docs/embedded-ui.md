@@ -34,6 +34,7 @@ Choose a database type to use its default port, then enter host, credentials and
 
 - **Change only the name or notes:** the UI sends no DSN. The stored connection stays byte-for-byte unchanged.
 - **Change the connection:** the UI sends the edited DSN with `keep_secrets: true`. A blank password keeps the saved password, even for a different host. Typing a new password replaces it. Only the password in the URL's user information carries across network driver families; credential parameters stay within the same driver. SQLite inherits no credentials.
+- **SQL Server:** the form reads the `database` parameter case-insensitively, so an existing `Database` value stays in the Database field rather than becoming a duplicate parameter.
 - **Remove a password:** send a complete DSN to `PATCH /api/instances/{id}` without `keep_secrets`. The UI has no clear-password control. See [Editing a saved connection](management-ui.md#editing-a-saved-connection) for the API rules.
 
 Some saved connections cannot be edited here in full:

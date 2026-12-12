@@ -148,6 +148,23 @@ test("Edit opens with the saved connection and a blank password", () => {
   assert.equal(file.hasSecret, false);
   assert.equal(file.connection.path, "/data/app.db");
 });
+test("Edit keeps SQL Server's database across a port change regardless of key case", () => {
+  const form = editForm(saved, {
+    dsn: "sqlserver://alice@db:1433/Reports?DataBase=sales+db&encrypt=true",
+    has_secret: true,
+  });
+  assert.equal(form.connection.database, "sales db");
+  assert.equal(form.connection.params, "encrypt=true");
+  const port = {
+    ...form,
+    ...liveConnection({ ...form.connection, port: "1434" }),
+  };
+  const query = new URL(saveRequest(port).body.dsn).searchParams;
+  assert.deepEqual([...query], [
+    ["encrypt", "true"],
+    ["database", "sales db"],
+  ]);
+});
 test("Edit keeps a saved connection the form cannot read as it is", () => {
   const dsn = "postgres://admin@db/app?sslmode=allow&sslmode=require";
   const form = editForm(saved, { dsn, has_secret: true });
