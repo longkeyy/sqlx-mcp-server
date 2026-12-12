@@ -93,8 +93,10 @@ pre {
 h2 > .anticon:first-child {
   margin-right: 8px;
 }
+/* The status colours keep 3:1 against white, antd's hovered row and the page
+   (iconColors.test.mjs checks it): the icon is what says which state it is. */
 .icon-ok {
-  color: #52c41a;
+  color: #389e0d;
 }
 .icon-error {
   color: #ff4d4f;
@@ -103,7 +105,7 @@ h2 > .anticon:first-child {
   color: #8c8c8c;
 }
 .icon-default {
-  color: #faad14;
+  color: #c27a00;
 }
 .icon-writes {
   color: #d46b08;
