@@ -134,8 +134,12 @@ function App() {
   }
   const savingRef = useRef(false);
   const [saving, savingState] = S(false);
-  // editTurn counts the Edit dialogs asked for: only the last one opens.
+  // A later dialog or navigation supersedes a pending Edit, even if the
+  // other dialog has already closed by the time the response arrives.
   const editTurn = useRef(0);
+  function cancelEditLoad() {
+    editTurn.current++;
+  }
   const [view, V] = S(location.pathname === "/tokens" ? "tokens" : "instances"),
     [instances, I] = S([]),
     [tokens, T] = S([]),
@@ -164,6 +168,7 @@ function App() {
   // signOut forgets the session and everything loaded with it. Replies to
   // requests still in flight are dropped, so nothing comes back on screen.
   function signOut() {
+    cancelEditLoad();
     forgetToken();
     adminTurn.current++;
     setAdmin(null);
@@ -192,6 +197,7 @@ function App() {
         "/instances/" + encodeURIComponent(i.id) + "/connection",
       );
     } catch (e) {
+      if (turn !== editTurn.current) return;
       if (e.status !== 422) throw e;
       stored = { hidden: e.message };
     }
@@ -215,6 +221,7 @@ function App() {
   }
   useEffect(() => {
     const back = () => {
+      cancelEditLoad();
       V(location.pathname === "/tokens" ? "tokens" : "instances");
       B(null);
       CL(null);
@@ -227,6 +234,7 @@ function App() {
     return () => window.removeEventListener("popstate", back);
   }, []);
   function nav(v) {
+    cancelEditLoad();
     V(v);
     B(null);
     CL(null);
@@ -275,6 +283,7 @@ function App() {
               label="Change password"
               icon={<PasswordIcon />}
               onClick={() => {
+                cancelEditLoad();
                 setChanged(false);
                 setChanging(true);
               }}
@@ -326,7 +335,10 @@ function App() {
             data-testid="instance-add"
             label="Add instance"
             icon={<AddIcon />}
-            onClick={() => F(newInstance())}
+            onClick={() => {
+              cancelEditLoad();
+              F(newInstance());
+            }}
           />
           <section>
             {instances.map((i) => (
@@ -391,9 +403,10 @@ function App() {
                     label="Delete"
                     icon={<DeleteIcon />}
                     disabled={i.source && i.source !== "managed"}
-                    onClick={() =>
-                      X({ path: "/instances/" + i.id, instance: true })
-                    }
+                    onClick={() => {
+                      cancelEditLoad();
+                      X({ path: "/instances/" + i.id, instance: true });
+                    }}
                   />
                 </Space>
               </Card>

@@ -295,6 +295,59 @@ test("real backend edits a saved connection without showing its secrets", async 
   });
   await request.delete(base + "/api/instances/" + id, { headers });
 });
+for (const action of [
+  "Add and cancel",
+  "navigate",
+  "navigate before an error",
+]) {
+  test(`a delayed Edit is ignored after ${action}`, async ({ page }) => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route("**/api/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/connection")) {
+        started.resolve();
+        await release.promise;
+        return route.fulfill(
+          action.endsWith("error")
+            ? { status: 404, json: { error: "Stale edit error" } }
+            : { json: { dsn: "sqlite://:memory:", has_secret: false } },
+        );
+      }
+      await route.fulfill({
+        json:
+          path === "/api/instances"
+            ? { instances: [{ id: "app", source: "managed" }] }
+            : { tokens: [], default_instance: "" },
+      });
+    });
+    await page.goto(process.env.BASE_URL);
+    await page.getByTestId("instance-edit").click();
+    await started.promise;
+    if (action === "Add and cancel") {
+      await page.getByTestId("instance-add").click();
+      await page.getByRole("button", { name: "Close" }).click();
+      await expect(page.getByRole("dialog")).toBeHidden();
+    } else {
+      await page.getByTestId("nav-tokens").click();
+      await expect(page.getByTestId("token-add")).toBeVisible();
+    }
+    const response = page.waitForResponse((r) =>
+      r.url().endsWith("/connection"),
+    );
+    release.resolve();
+    await (await response).finished();
+    // Give the response handler and React a chance to render a stale result.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    await expect(page.getByTestId("instance-id")).toHaveCount(0);
+    await expect(page.getByText("Stale edit error")).toHaveCount(0);
+  });
+}
 test("stale draft result is ignored and failure does not block saving", async ({
   page,
 }) => {
