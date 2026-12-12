@@ -191,9 +191,44 @@ func writeAtomic(path string, content []byte) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("admin password: write %s: %w", path, err)
 	}
+	if err := clearDirectory(path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
 	if err := os.Rename(name, path); err != nil {
 		_ = os.Remove(name)
 		return fmt.Errorf("admin password: replace %s: %w", path, err)
 	}
 	return nil
+}
+
+// clearDirectory removes a directory at path, because a file cannot be renamed
+// over one. Only an empty directory goes, as with RemovePassword: what holds
+// files is not ours to delete, and the error says so. Anything else at the path,
+// a link or a FIFO included, is left to the rename, which replaces it without
+// touching what it pointed at.
+//
+// A server treats a directory there as a password it cannot use and keeps setup
+// closed, so the path is empty only from this removal to the rename that
+// follows it. A visitor who chose a password in that instant would have it
+// replaced at once, and their session ended, by the password being written.
+func clearDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return removeError(path, err)
+	}
+	return nil
+}
+
+// removeError words the failure to remove path. The error os.Remove returns
+// already names the path, so only its cause is kept, or the path is said twice.
+func removeError(path string, err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return fmt.Errorf("admin password: remove %s: %w", path, err)
 }

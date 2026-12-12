@@ -401,7 +401,7 @@ func TestAdminResetPasswordAcceptsTheLongestPassword(t *testing.T) {
 }
 
 // Whatever is at the path goes, but a directory with files in it is not the
-// command's to delete.
+// command's to delete, with a password on standard input or without one.
 func TestAdminResetPasswordReportsWhatItCannotRemove(t *testing.T) {
 	dataDir := t.TempDir()
 	path := filepath.Join(dataDir, passwordFile)
@@ -412,11 +412,61 @@ func TestAdminResetPasswordReportsWhatItCannotRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := resetPassword(t, "", nil, "--data-dir", dataDir)
-	if res.code != exitRuntime || res.stdout != "" || !strings.Contains(res.stderr, "Error: ") || !strings.Contains(res.stderr, path) {
-		t.Fatalf("exit code=%d stdout=%q stderr=%q, want %d, the path and nothing on stdout", res.code, res.stdout, res.stderr, exitRuntime)
+	for name, run := range map[string]func() runResult{
+		"without a password": func() runResult { return resetPassword(t, "", nil, "--data-dir", dataDir) },
+		"with a password on standard input": func() runResult {
+			return resetPassword(t, randomToken(t)+"\n", nil, "--password-stdin", "--data-dir", dataDir)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := run()
+			if res.code != exitRuntime || res.stdout != "" || !strings.HasPrefix(res.stderr, "Error: ") || strings.Count(res.stderr, path) != 1 {
+				t.Fatalf("exit code=%d stdout=%q stderr=%q, want %d, the path once and nothing on stdout", res.code, res.stdout, res.stderr, exitRuntime)
+			}
+			if _, err := os.Stat(filepath.Join(path, "precious")); err != nil {
+				t.Fatalf("the files in the directory were touched: %v", err)
+			}
+			if got, err := os.ReadDir(dataDir); err != nil || len(got) != 1 {
+				t.Fatalf("the data directory holds %v, %v; want the directory in the way only", got, err)
+			}
+		})
 	}
-	if _, err := os.Stat(filepath.Join(path, "precious")); err != nil {
-		t.Fatalf("the files in the directory were touched: %v", err)
+}
+
+// A directory in the way leaves a server with a password it cannot use. The
+// command with a password on standard input is a way out, as the one without is,
+// and it leaves no moment in which a first visitor could choose the password.
+func TestAdminResetPasswordFromStandardInputClearsADirectoryInTheWay(t *testing.T) {
+	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, passwordFile)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server, _, stop := startServe(t, []string{"serve", "--listen", "127.0.0.1:0", "--data-dir", dataDir}, nil)
+	password := randomToken(t)
+	if resp := apiCall(t, server, http.MethodPost, "/api/admin/login", `{"password":"`+password+`"}`, ""); resp.Code != http.StatusInternalServerError {
+		t.Fatalf("login with a directory at the path status=%d, want 500", resp.Code)
+	}
+
+	res := resetPassword(t, password+"\n", nil, "--password-stdin", "--data-dir", dataDir)
+	if res.code != exitOK || res.stderr != "" || !strings.Contains(res.stdout, "Set the admin password in "+path) {
+		t.Fatalf("exit code=%d stdout=%q stderr=%q, want %d and the path", res.code, res.stdout, res.stderr, exitOK)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("password file: %v, err=%v; want a regular file with mode 0600", info, err)
+	}
+	if !storedPasswordMatches(t, dataDir, password) {
+		t.Fatal("the stored password is not the one given")
+	}
+	if state, set := adminState(t, server); state != "ready" || !set {
+		t.Fatalf("status = %q, password %v; want ready and a password: nobody was invited to choose one", state, set)
+	}
+	if resp := apiCall(t, server, http.MethodPost, "/api/admin/setup", `{"password":"`+randomToken(t)+`"}`, ""); resp.Code != http.StatusConflict {
+		t.Fatalf("setup after the reset status=%d, want 409", resp.Code)
+	}
+	adminSignIn(t, server, "/api/admin/login", password, http.StatusOK)
+	if code := stop(); code != exitOK {
+		t.Fatalf("exit code=%d, want %d", code, exitOK)
 	}
 }

@@ -400,12 +400,16 @@ found as for `serve`: `--data-dir`, then `DATA_DIR`, then `./data`.
   yourself first.
 - With `--password-stdin` it stores the hash of the first line of standard
   input, as setup does, replacing what is there atomically (a temporary file in
-  the same directory, renamed). The password is the line as typed: only the line
-  break, and a carriage return before it, is taken off. The rules are those of
-  the UI, and `AUTH_TOKEN` is read from its flag or the environment. The data
-  directory has to exist, or a mistyped one would be given a password that no
-  server reads. No window opens in which the first visitor could choose the
-  password.
+  the same directory, renamed): the password, or anything else the other form
+  removes, an empty directory included, and again not a directory with files in
+  it. The password is the line as typed: only the line break, and a carriage
+  return before it, is taken off. The rules are those of the UI, and
+  `AUTH_TOKEN` is read from its flag or the environment. The data directory has
+  to exist, or a mistyped one would be given a password that no server reads.
+  No window opens in which the first visitor could choose the password; an empty
+  directory is removed an instant before the rename, and a visitor who chose a
+  password in that instant would have it replaced, and their session ended, by
+  yours.
 - It prints the absolute path of the file it looked at, and whether anything was
   there, so that a mistyped `--data-dir` does not pass for a success. Results go
   to stdout and errors to stderr as `Error: ...`; the exit codes are in the

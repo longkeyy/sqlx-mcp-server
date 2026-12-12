@@ -34,7 +34,7 @@ func RemovePassword(dataDir string) (path string, removed bool, err error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return path, false, nil
 	default:
-		return path, false, fmt.Errorf("admin password: remove %s: %w", path, err)
+		return path, false, removeError(path, err)
 	}
 }
 
@@ -43,6 +43,10 @@ func RemovePassword(dataDir string) (path string, removed bool, err error) {
 // a visit to the setup page does, without the page: no first visitor gets to
 // choose the password in between, and a running server ends every session at
 // its next request.
+//
+// Whatever else is at the path is replaced as RemovePassword would remove it: a
+// damaged file, a link or an empty directory. A directory with files in it is
+// not, and the error says so.
 //
 // The password follows the rules of CheckPassword; mcpToken is AUTH_TOKEN, or
 // blank. The data directory must exist: a mistyped one would otherwise be given
