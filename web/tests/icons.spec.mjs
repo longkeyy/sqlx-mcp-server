@@ -293,6 +293,63 @@ test("Escape hides the tooltip the pointer opened until the pointer comes back",
   await expectShown(page, "Edit");
 });
 
+// The pointer opens the tooltip, Escape hides it and the pointer goes away
+// with nobody told: a tooltip that is hidden is not open, so there is no
+// closing to report. What is left of the pointer must not keep the keyboard,
+// which is a new way in, from getting the tooltip.
+test("Escape under the pointer does not keep the tooltip from the keyboard later", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const nav = page.getByTestId("nav-instances");
+  await nav.hover();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+  await page.mouse.move(0, 0);
+  await tabTo(page, nav);
+  await expectShown(page, "Instances");
+});
+
+// And the other way round: a pointer coming to the button the focus is on is a
+// new way in, and shows the tooltip the focus had hidden.
+test("the pointer shows the tooltip that Escape hid from the focus", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const nav = page.getByTestId("nav-instances");
+  await tabTo(page, nav);
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+  await nav.hover();
+  await expectShown(page, "Instances");
+});
+
+// Escape is for the tooltips that are showing. A button that no longer has one
+// must not hear it, or its tooltip would be hidden the moment it is shown again.
+test("Escape pressed once the focus has moved on does not hide the tooltip it returns to", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const instancesNav = page.getByTestId("nav-instances"),
+    tokensNav = page.getByTestId("nav-tokens");
+  await page.keyboard.press("Tab");
+  await expect(instancesNav).toBeFocused();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Tab");
+  await expect(tokensNav).toBeFocused();
+  await expectShown(page, "Access tokens");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Access tokens")).toBeHidden();
+  await page.keyboard.press("Shift+Tab");
+  await expect(instancesNav).toBeFocused();
+  await expectShown(page, "Instances");
+});
+
 test("Escape still closes a dialog while the tooltip of a button in it shows", async ({
   page,
 }) => {

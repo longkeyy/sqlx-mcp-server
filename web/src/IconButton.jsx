@@ -37,7 +37,13 @@ export default function IconButton({ icon, label, onFocus, onBlur, ...props }) {
       return undefined;
     }
     const dismiss = (event) => {
-      if (event.key === "Escape") setDismissed(true);
+      if (event.key !== "Escape") return;
+      setDismissed(true);
+      // Tooltip tells of a pointer that leaves only while its tooltip is open,
+      // and this one has just been closed. A pointer kept here would never be
+      // let go of: the keyboard would get no tooltip and this listener would
+      // stay. The pointer is told again when it comes back.
+      setHovered(false);
     };
     // In the capture phase: a dialog that closes on Escape keeps the key from
     // reaching anything that listens after it.
