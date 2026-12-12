@@ -22,9 +22,11 @@ const tokens = [
 ];
 
 // mockApi answers the management API. With requireToken it answers 401 until a
-// request carries the session that signing in gives.
+// request carries the session that signing in gives. Deleting an instance
+// removes it from the list the page loads next, as the real API does.
 async function mockApi(page, { requireToken = false } = {}) {
   let defaultInstance = "";
+  let present = [...instances];
   await page.route("**/api/**", async (route) => {
     const r = route.request(),
       u = new URL(r.url());
@@ -41,7 +43,9 @@ async function mockApi(page, { requireToken = false } = {}) {
       return route.fulfill({ status: 401, json: { error: "unauthorized" } });
     let data = {},
       status = 200;
-    if (u.pathname === "/api/instances") data = { instances };
+    if (u.pathname === "/api/instances") data = { instances: present };
+    else if (u.pathname.startsWith("/api/instances/") && r.method() === "DELETE")
+      present = present.filter((i) => "/api/instances/" + i.id !== u.pathname);
     else if (u.pathname === "/api/tokens" && r.method() === "POST") {
       status = 201;
       data = { ...tokens[0], id: "t3", name: r.postDataJSON().name, token: secret };
@@ -69,19 +73,80 @@ async function mockApi(page, { requireToken = false } = {}) {
 const tooltip = (page, name) =>
   page.locator(".ant-tooltip").filter({ hasText: new RegExp(`^${name}$`) });
 
+// expectShown waits until the tooltip is fully drawn. antd mounts it with no
+// size and no opacity, aligns it, and only then fades it in, so a check made
+// before that finds an element that is not there yet: "visible" is true a
+// moment too early, and "hidden" is true for a tooltip that has yet to come.
+async function expectShown(page, name) {
+  await expect(tooltip(page, name), `${name}: tooltip`).toBeVisible();
+  await expect(tooltip(page, name), `${name}: tooltip drawn`).toHaveCSS("opacity", "1");
+}
+
+// noTooltip says that no tooltip at all is showing. One that something has
+// just asked for does not show at once: the pointer waits 0.1 s, the popup is
+// sized a few frames later and it fades in over about 0.13 s (measured: drawn
+// in full 0.24 s after the pointer arrived; the focus shows one with no wait).
+// So finding none right away proves nothing. The page is given 0.3 s and
+// thirty frames, whichever takes longer, and the count is taken after that.
+// Pair it with a check that the same tooltip does show when it should, or it
+// could pass for a locator that never matches.
+async function noTooltip(page, where) {
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const start = performance.now();
+        let frames = 0;
+        const tick = () =>
+          ++frames >= 30 && performance.now() - start >= 300
+            ? resolve()
+            : requestAnimationFrame(tick);
+        requestAnimationFrame(tick);
+      }),
+  );
+  await expect(page.locator(".ant-tooltip:visible"), where).toHaveCount(0);
+}
+
+// swallowDisabledMouse makes the page behave like a browser that tells nobody
+// about the mouse over a disabled control, itself and what is inside it
+// alike. Which events a disabled button gets is left to the browser: Chromium
+// and WebKit deliver pointer events to it, so a tooltip that listens to the
+// button itself would pass here without being any use in a browser that does
+// not. Anything aimed at a disabled button, or at something inside one, is
+// stopped before the page hears it.
+function swallowDisabledMouse() {
+  const stop = (event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest("button:disabled"))
+      event.stopImmediatePropagation();
+  };
+  for (const type of [
+    "mouseover",
+    "mouseout",
+    "mouseenter",
+    "mouseleave",
+    "mousemove",
+    "pointerover",
+    "pointerout",
+    "pointerenter",
+    "pointerleave",
+    "pointermove",
+  ])
+    window.addEventListener(type, stop, true);
+}
+
 // expectIconButton checks one icon button: it has the name, shows no words,
 // holds one icon, and its name appears as a tooltip while the pointer is over
-// it. A disabled button hears no mouse, so the pointer goes to the span antd
-// puts around it, which is where a user's pointer lands too.
+// it. The pointer goes to the button itself, disabled or not, where a user's
+// pointer lands; a disabled button hears nothing (see swallowDisabledMouse),
+// so its tooltip has to come from the element around it, and the pointer is
+// let through to that element, so force skips only the check that the
+// button itself is what receives it.
 async function expectIconButton(page, button, name) {
   await expect(button, `${name}: name`).toHaveAccessibleName(name);
   await expect(button, `${name}: no words`).toHaveText("");
   await expect(button.locator(".anticon"), `${name}: icon`).toHaveCount(1);
-  const target = (await button.isDisabled())
-    ? button.locator("xpath=..")
-    : button;
-  await target.hover();
-  await expect(tooltip(page, name), `${name}: tooltip`).toBeVisible();
+  await button.hover({ force: await button.isDisabled() });
+  await expectShown(page, name);
   await page.mouse.move(0, 0);
   await expect(tooltip(page, name), `${name}: tooltip closes`).toBeHidden();
 }
@@ -116,6 +181,7 @@ async function closeDialog(page) {
 
 const open = async (page, options) => {
   await mockApi(page, options);
+  await page.addInitScript(swallowDisabledMouse);
   await page.goto(process.env.BASE_URL);
 };
 
@@ -133,12 +199,210 @@ test("the actions of an instance are icon buttons", async ({ page }) => {
     await expectIconButton(page, row.getByTestId(id), name);
 });
 
+// tabTo presses Tab until the button has the focus, so the focus gets there the
+// way a keyboard user's does and the browser counts it as the keyboard's.
+async function tabTo(page, button, presses = 15) {
+  for (let i = 0; i < presses; i++) {
+    if (await button.evaluate((el) => el === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(button).toBeFocused();
+}
+
 test("a keyboard user gets the tooltip too", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("instance-row-app")).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(page.getByTestId("nav-instances")).toBeFocused();
-  await expect(tooltip(page, "Instances")).toBeVisible();
+  await expectShown(page, "Instances");
+});
+
+test("the tooltip follows the keyboard focus from button to button", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const instancesNav = page.getByTestId("nav-instances"),
+    tokensNav = page.getByTestId("nav-tokens");
+  await page.keyboard.press("Tab");
+  await expect(instancesNav).toBeFocused();
+  await expectShown(page, "Instances");
+  // Tab off: the name goes with the focus, and the next button shows its own.
+  await page.keyboard.press("Tab");
+  await expect(tokensNav).toBeFocused();
+  await expectShown(page, "Access tokens");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+  await page.keyboard.press("Shift+Tab");
+  await expect(instancesNav).toBeFocused();
+  await expectShown(page, "Instances");
+  await expect(tooltip(page, "Access tokens")).toBeHidden();
+});
+
+test("Enter on a focused icon button acts, and the tooltip stays with the focus", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const tokensNav = page.getByTestId("nav-tokens");
+  await tabTo(page, tokensNav);
+  await expectShown(page, "Access tokens");
+  await page.keyboard.press("Enter");
+  await expect(tokensNav).toHaveAttribute("aria-current", "page");
+  await expect(tokensNav).toBeFocused();
+  await expectShown(page, "Access tokens");
+});
+
+// WCAG 1.4.13: what a hover or a focus shows can be dismissed without moving
+// the pointer or the focus.
+test("Escape hides the tooltip of the focused button and leaves the focus", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const nav = page.getByTestId("nav-instances");
+  await page.keyboard.press("Tab");
+  await expect(nav).toBeFocused();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+  await expect(nav).toBeFocused();
+  await noTooltip(page, "it stays hidden while the focus stays");
+  // Leaving and coming back by the keyboard shows it again.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(nav).toBeFocused();
+  await expectShown(page, "Instances");
+});
+
+test("Escape hides the tooltip the pointer opened until the pointer comes back", async ({
+  page,
+}) => {
+  await open(page);
+  const edit = page.getByTestId("instance-row-app").getByTestId("instance-edit");
+  await edit.hover();
+  await expectShown(page, "Edit");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Edit")).toBeHidden();
+  // Moving about over the button does not bring it back.
+  const box = await edit.boundingBox();
+  await page.mouse.move(box.x + 3, box.y + 3);
+  await noTooltip(page, "it stays hidden under the pointer");
+  // Leaving and coming back does.
+  await page.mouse.move(0, 0);
+  await edit.hover();
+  await expectShown(page, "Edit");
+});
+
+// The pointer opens the tooltip, Escape hides it and the pointer goes away
+// with nobody told: a tooltip that is hidden is not open, so there is no
+// closing to report. What is left of the pointer must not keep the keyboard,
+// which is a new way in, from getting the tooltip.
+test("Escape under the pointer does not keep the tooltip from the keyboard later", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const nav = page.getByTestId("nav-instances");
+  await nav.hover();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+  await page.mouse.move(0, 0);
+  await tabTo(page, nav);
+  await expectShown(page, "Instances");
+});
+
+// And the other way round: a pointer coming to the button the focus is on is a
+// new way in, and shows the tooltip the focus had hidden.
+test("the pointer shows the tooltip that Escape hid from the focus", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const nav = page.getByTestId("nav-instances");
+  await tabTo(page, nav);
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+  await nav.hover();
+  await expectShown(page, "Instances");
+});
+
+// Escape is for the tooltips that are showing. A button that no longer has one
+// must not hear it, or its tooltip would be hidden the moment it is shown again.
+test("Escape pressed once the focus has moved on does not hide the tooltip it returns to", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const instancesNav = page.getByTestId("nav-instances"),
+    tokensNav = page.getByTestId("nav-tokens");
+  await page.keyboard.press("Tab");
+  await expect(instancesNav).toBeFocused();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Tab");
+  await expect(tokensNav).toBeFocused();
+  await expectShown(page, "Access tokens");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Access tokens")).toBeHidden();
+  await page.keyboard.press("Shift+Tab");
+  await expect(instancesNav).toBeFocused();
+  await expectShown(page, "Instances");
+});
+
+test("Escape still closes a dialog while the tooltip of a button in it shows", async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByTestId("instance-row-app").getByTestId("instance-delete").click();
+  const dialog = await dialogOpen(page);
+  await page.getByTestId("confirm-delete").hover();
+  await expectShown(page, "Confirm");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(tooltip(page, "Confirm")).toBeHidden();
+});
+
+// Whatever takes Escape for itself, as an open list or a dialog does, keeps the
+// key from going any further. The tooltip has to hear it all the same, or the
+// first Escape would close the list and leave the name showing. The page here
+// is made to do just that, in its body.
+test("Escape hides the tooltip even when something else takes the key", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  await page.evaluate(() =>
+    document.body.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") event.stopPropagation();
+    }),
+  );
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("nav-instances")).toBeFocused();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+});
+
+// A browser from before :focus-visible refuses the selector. The button's own
+// focus handler must not be the casualty, and the keyboard user still gets the
+// name.
+test("a browser that cannot tell :focus-visible still shows the tooltip on focus", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const matches = Element.prototype.matches;
+    Element.prototype.matches = function (selector) {
+      if (selector === ":focus-visible")
+        throw new SyntaxError(`'${selector}' is not a valid selector`);
+      return matches.apply(this, arguments);
+    };
+  });
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("nav-instances")).toBeFocused();
+  await expectShown(page, "Instances");
 });
 
 // antd gives the focus back to the button that opened a dialog once the dialog
@@ -154,10 +418,53 @@ test("a tooltip does not stay open after a dialog closes", async ({ page }) => {
   await dialogOpen(page);
   await closeDialog(page);
   await expect(remove).toBeFocused();
-  // A tooltip opened by that focus shows at once; wait past it so that
-  // finding none means none, not none yet.
-  await page.waitForTimeout(500);
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  // Park the pointer away from every button: only the focus could open one.
+  await page.mouse.move(0, 0);
+  await noTooltip(page, "no tooltip after a dialog closed with the mouse");
+  // The same check does see a tooltip when the keyboard puts the focus there.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(remove).toBeFocused();
+  await expectShown(page, "Delete");
+});
+
+// Closed with the keyboard, the dialog gives back a keyboard focus, and the
+// button it lands on shows its name as it does for any keyboard focus.
+test("a dialog closed with the keyboard hands back a focus that shows the tooltip", async ({
+  page,
+}) => {
+  await open(page);
+  const remove = page
+    .getByTestId("instance-row-app")
+    .getByTestId("instance-delete");
+  await tabTo(page, remove);
+  await expectShown(page, "Delete");
+  await page.keyboard.press("Enter");
+  const dialog = await dialogOpen(page);
+  // The focus has gone into the dialog, and the name with it.
+  await expect(tooltip(page, "Delete")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(remove).toBeFocused();
+  await expectShown(page, "Delete");
+});
+
+// The button that confirms is gone with its dialog, and the focus it had with
+// it. A tooltip that went on showing would hang over the page, with nothing
+// left that could close it.
+test("deleting from the keyboard leaves no tooltip behind", async ({ page }) => {
+  await open(page);
+  const row = page.getByTestId("instance-row-app");
+  await tabTo(page, row.getByTestId("instance-delete"));
+  await page.keyboard.press("Enter");
+  await dialogOpen(page);
+  const confirm = page.getByTestId("confirm-delete");
+  await tabTo(page, confirm);
+  await expectShown(page, "Confirm");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(row).toBeHidden();
+  await noTooltip(page, "no tooltip after the dialog closed");
 });
 
 test("the header is icons and marks the current page", async ({ page }) => {
@@ -181,6 +488,28 @@ test("the header is icons and marks the current page", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Access tokens", exact: true }),
   ).toBeVisible();
+});
+
+// Colour alone cannot be what tells the current page from the others
+// (WCAG 1.4.1): some readers cannot tell the colours apart, and forced colours
+// replace them all. antd's buttons animate every change of style over 0.2 s,
+// so each check retries until the style has arrived.
+test("the current page is marked by more than colour", async ({ page }) => {
+  await open(page);
+  const instancesNav = page.getByTestId("nav-instances"),
+    tokensNav = page.getByTestId("nav-tokens");
+  await expect(instancesNav).toHaveAttribute("aria-current", "page");
+  // A bar along the bottom edge, drawn inside the button so that nothing moves.
+  await expect(instancesNav).toHaveCSS("box-shadow", /inset/);
+  await expect(tokensNav).not.toHaveCSS("box-shadow", /inset/);
+  await tokensNav.click();
+  await expect(tokensNav).toHaveAttribute("aria-current", "page");
+  await expect(tokensNav).toHaveCSS("box-shadow", /inset/);
+  await expect(instancesNav).not.toHaveCSS("box-shadow", /inset/);
+  // Forced colours drop shadows; the thicker border is what stays.
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(tokensNav).toHaveCSS("border-bottom-width", "3px");
+  await expect(instancesNav).toHaveCSS("border-bottom-width", "1px");
 });
 
 test("connection state is an icon that says what it means", async ({ page }) => {
@@ -225,6 +554,29 @@ test("an instance set up outside the UI cannot be edited or deleted", async ({
     const button = row.getByTestId(id);
     await expect(button).toBeDisabled();
     await expectIconButton(page, button, name);
+  }
+});
+
+// What a disabled button hears is left to the browser, so its tooltip comes
+// from an element around it. That element must not change how the row looks.
+test("a disabled icon button sits where an enabled one does and shows its cursor", async ({
+  page,
+}) => {
+  await open(page);
+  const row = page.getByTestId("instance-row-ext");
+  await expect(row).toBeVisible();
+  const enabled = await row.getByTestId("instance-browse").boundingBox();
+  for (const id of ["instance-edit", "instance-delete"]) {
+    const box = await row.getByTestId(id).boundingBox();
+    expect(box.y, `${id}: top`).toBe(enabled.y);
+    expect(box.width, `${id}: width`).toBe(enabled.width);
+    expect(box.height, `${id}: height`).toBe(enabled.height);
+    // Whatever is under the pointer there tells the user it is not available.
+    const cursor = await page.evaluate(
+      ([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor,
+      [box.x + box.width / 2, box.y + box.height / 2],
+    );
+    expect(cursor, `${id}: cursor`).toBe("not-allowed");
   }
 });
 
