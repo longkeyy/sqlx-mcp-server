@@ -660,6 +660,25 @@ test("table details clear old columns and ignore a superseded failure", async ({
   await expect(page.getByTestId("table-columns")).toHaveCount(0);
 });
 
+test("real PostgreSQL structure works without table SELECT permission", async ({ page }) => {
+  const token = process.env.ADMIN_TOKEN;
+  if (!token) throw Error("ADMIN_TOKEN is required for the local backend");
+  await page.addInitScript((value) => localStorage.setItem("sqlx-admin-token", value), token);
+  await page.goto(process.env.BASE_URL);
+  const row = page.getByTestId("instance-row-meta");
+  await expect(row).toBeVisible();
+  await row.getByTestId("instance-test").click();
+  await expect(row.getByTestId("instance-status")).toContainText("Connected");
+  await row.getByTestId("instance-browse").click();
+  await page.getByTestId("table-row-items").filter({ hasText: "sales.items" }).click();
+  await expect(page.getByTestId("table-columns")).toContainText("sales_id");
+  await page.getByTestId("table-row-Report.Items").click();
+  await expect(page.getByTestId("table-columns")).toContainText("report_id");
+  await page.getByTestId("table-row-summary").click();
+  await expect(page.getByTestId("table-columns")).toContainText("definition");
+  await expect(page.getByTestId("metadata-error")).toHaveCount(0);
+});
+
 test("token rows keep their words and get icon buttons", async ({ page }) => {
   await open(page);
   await page.getByTestId("nav-tokens").click();

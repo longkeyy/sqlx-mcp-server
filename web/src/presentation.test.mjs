@@ -4,7 +4,10 @@ import { metadataName, statusView } from "./presentation.mjs";
 
 test("metadata requests preserve literal dots, quotes and schema identity", () => {
   assert.equal(metadataName({ schema: "sales", name: "items" }), "sales.items");
-  assert.equal(metadataName({ schema: "sales.eu", name: 'Report"Items' }), '"sales.eu"."Report""Items"');
+  assert.equal(
+    metadataName({ schema: "sales.eu", name: 'Report"Items' }),
+    '"sales.eu"."Report""Items"',
+  );
   assert.equal(metadataName({ name: "Report.Items" }), '"Report.Items"');
 });
 
@@ -28,7 +31,10 @@ test("manual tests show pending and elapsed time without inventing a duration", 
     kind: "ok",
     label: "Connected · 12 ms",
   });
-  assert.equal(statusView({}, { ok: true, latency_ms: 0 }).label, "Connected · 0 ms");
+  assert.equal(
+    statusView({}, { ok: true, latency_ms: 0 }).label,
+    "Connected · 0 ms",
+  );
   for (const latency_ms of [undefined, null, -1, NaN])
     assert.equal(statusView({}, { ok: true, latency_ms }).label, "Connected");
 });
