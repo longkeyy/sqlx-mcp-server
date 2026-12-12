@@ -187,11 +187,12 @@ func parsePatch(pathID string, req patchRequest) (instancePatch, error) {
 
 // keepSecrets completes next with the stored credentials it leaves out (see
 // dsn.KeepSecrets) and checks the result like any new DSN: it may have grown
-// past the length limit. Neither DSN is echoed in the error.
-func keepSecrets(stored, next string) (string, error) {
+// past the length limit. When the two cannot be combined, the error ends with
+// hint, the way around it. Neither DSN is echoed in the error.
+func keepSecrets(stored, next, hint string) (string, error) {
 	merged, err := dsn.KeepSecrets(stored, next)
 	if err != nil {
-		return "", invalidf("dsn cannot be combined with the saved credentials; send a complete dsn without keep_secrets")
+		return "", invalidf("dsn cannot be combined with the saved credentials; %s", hint)
 	}
 	return validateDSN(merged)
 }

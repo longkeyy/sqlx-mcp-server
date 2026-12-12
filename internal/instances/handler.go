@@ -165,6 +165,17 @@ func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m.serveConnection(w, r, id)
+	case "connection-test":
+		id, valid := lookupID(id)
+		if !valid {
+			m.writeError(w, r, notFound(id))
+			return
+		}
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		m.serveDraftTest(w, r, id)
 	case "test":
 		id, valid := lookupID(id)
 		if !valid {
@@ -216,6 +227,9 @@ func parseRoute(path string) (route, id string, ok bool) {
 	rest := strings.TrimPrefix(path, prefix)
 	if rest == "" {
 		return "", "", false
+	}
+	if tail, found := strings.CutSuffix(rest, "/connection/test"); found && tail != "" && !strings.Contains(tail, "/") {
+		return "connection-test", tail, true
 	}
 	if tail, found := strings.CutSuffix(rest, "/connection"); found && tail != "" && !strings.Contains(tail, "/") {
 		return "connection", tail, true

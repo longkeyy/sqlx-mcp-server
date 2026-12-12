@@ -242,31 +242,70 @@ func formatUnix(seconds int64) string {
 // servePreviewTest tests an unsaved connection without creating an instance or
 // recording status. The same timeout and redaction rules apply as saved probes.
 func (m *Manager) servePreviewTest(w http.ResponseWriter, r *http.Request) {
+	value, ok := m.decodeDraft(w, r)
+	if !ok {
+		return
+	}
+	m.probeDraft(w, r, value)
+}
+
+// serveDraftTest tests an edit of a saved connection the way saving it with
+// keep_secrets would complete it: with the saved credentials it leaves out.
+// Like the preview test it records nothing, because the outcome belongs to a
+// DSN that is not saved.
+func (m *Manager) serveDraftTest(w http.ResponseWriter, r *http.Request, id string) {
+	value, ok := m.decodeDraft(w, r)
+	if !ok {
+		return
+	}
+	rec, err := m.get(r.Context(), id)
+	if err != nil {
+		m.writeError(w, r, err)
+		return
+	}
+	value, err = keepSecrets(rec.DSN, value, "test a complete dsn with POST /api/connection/test")
+	if err != nil {
+		m.writeError(w, r, err)
+		return
+	}
+	m.probeDraft(w, r, value)
+}
+
+// decodeDraft reads the {"dsn": ...} body of a test that records nothing. On
+// failure it has written the error response.
+func (m *Manager) decodeDraft(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var input struct {
 		DSN string `json:"dsn"`
 	}
 	if err := decodeBody(w, r, &input); err != nil {
 		m.writeError(w, r, err)
-		return
+		return "", false
 	}
 	value, err := validateDSN(input.DSN)
 	if err != nil {
 		m.writeError(w, r, err)
-		return
+		return "", false
 	}
+	return value, true
+}
+
+// probeDraft probes value and answers with the outcome. The error is cleaned
+// of every credential value sent (dsn.RedactError knows them all), not only of
+// passwords: a draft may carry saved secrets to a server that repeats them.
+func (m *Manager) probeDraft(w http.ResponseWriter, r *http.Request, value string) {
 	timeout := m.testTimeout
 	if timeout <= 0 {
 		timeout = defaultTestTimeout
 	}
 	start := time.Now()
-	err = runProbe(r.Context(), value, timeout)
+	err := runProbe(r.Context(), value, timeout)
 	response := struct {
 		OK        bool   `json:"ok"`
 		LatencyMS int64  `json:"latency_ms"`
 		Error     string `json:"error,omitempty"`
 	}{OK: err == nil, LatencyMS: time.Since(start).Milliseconds()}
 	if err != nil {
-		response.Error = sanitizeMessage(err.Error(), value)
+		response.Error = sanitizeMessage(dsn.RedactError(err, value).Error(), value)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

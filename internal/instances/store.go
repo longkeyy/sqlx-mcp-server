@@ -268,7 +268,7 @@ func (m *Manager) update(ctx context.Context, id string, p instancePatch) (recor
 		if p.DSN != nil {
 			next := *p.DSN
 			if p.KeepSecrets {
-				if next, err = keepSecrets(cur.DSN, next); err != nil {
+				if next, err = keepSecrets(cur.DSN, next, "send a complete dsn without keep_secrets"); err != nil {
 					return err
 				}
 			}

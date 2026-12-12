@@ -133,6 +133,19 @@ func TestHTTPResponsesNeverContainSecrets(t *testing.T) {
 	rec = request(t, m, http.MethodPatch, "/api/instances/alpha", `{"memo":"changed"}`, nil)
 	checkNoSecret(t, "patch", rec.Body.String(), password)
 
+	rec = request(t, m, http.MethodPatch, "/api/instances/alpha", `{"dsn":"postgres://admin@db.example:5432/app?sslmode=disable&application_name=x","keep_secrets":true}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch keep_secrets status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	checkNoSecret(t, "patch keep_secrets", rec.Body.String(), password)
+
+	// Neither does the test of an edit, which is completed with the password.
+	rec = request(t, m, http.MethodPost, "/api/instances/alpha/connection/test", `{"dsn":"postgres://admin@db.example:5432/app?sslmode=disable"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft test status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	checkNoSecret(t, "draft test", rec.Body.String(), password)
+
 	// A failed test on an unreachable host must not echo credentials either.
 	rec = request(t, m, http.MethodPost, "/api/instances/alpha/test", `{}`, nil)
 	if rec.Code != http.StatusOK {
