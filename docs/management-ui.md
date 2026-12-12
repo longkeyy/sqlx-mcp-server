@@ -137,8 +137,11 @@ in the returned `dsn` and send the resulting connection in the PATCH body:
 {"dsn":"postgres://alice@db.example:6432/app?sslmode=require","keep_secrets":true}
 ```
 
-- A nonempty password in the URL or a `password`, `passwd`, `pass` or `pwd`
-  parameter replaces the saved password and all its aliases.
+- Enter a new password once, either in the URL's user information or as a
+  `password`, `passwd`, `pass` or `pwd` parameter. The edit API writes a new
+  query password where the driver expects it (in user information for MySQL,
+  `password` for the other network drivers). Conflicting or malformed password
+  replacements return 400 without changing the saved connection.
 - The server restores each other [credential parameter](command-modes.md#secret-handling)
   unless the edit supplies a nonempty value for it. SQL Server's `change password`
   option is separate from the login password. Empty placeholders do not

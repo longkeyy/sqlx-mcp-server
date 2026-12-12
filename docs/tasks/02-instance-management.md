@@ -101,8 +101,10 @@ Validation rules:
   credentials it leaves out, inside the transaction that writes it, and the
   result is validated again (it may have grown past 8192 chars). The password
   in the userinfo and its `password`/`passwd`/`pass`/`pwd` parameters count as
-  one credential, and every other credential parameter as its own. Query
-  parameters carry over only within the same driver family. The userinfo
+  one credential; each other credential parameter is independent. An edit
+  may supply only one nonempty login password. New aliases are converted to
+  the driver's login field. Saved query parameters retain their relative order
+  and carry over only within the same driver family. The userinfo
   password carries across network drivers. SQLite inherits no credentials.
   A merge that cannot safely split a network DSN (literal `#` anywhere or
   `;` in the query) returns 400. `keep_secrets` without a `dsn` does nothing.

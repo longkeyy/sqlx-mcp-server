@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/go-sql-driver/mysql"
 	"github.com/lib/pq"
 	"github.com/microsoft/go-mssqldb/msdsn"
 )
@@ -154,6 +156,81 @@ func TestKeepSecrets(t *testing.T) {
 				t.Errorf("KeepSecrets(%q, %q) = %q; want %q", tc.stored, tc.next, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEditedPasswordReachesDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored, draft, want string
+	}{
+		{"SQL Server query password and blank field", "sqlserver://sa@db:1433?database=app&Password=saved", "sqlserver://sa:@db:1434/?database=app", "saved"},
+		{"SQL Server empty query password", "sqlserver://sa@db?password=", "sqlserver://sa:@db:1434/?password=", ""},
+		{"SQL Server new query password", "sqlserver://sa:saved@db", "sqlserver://sa:@db?password=updated", "updated"},
+		{"SQL Server new password and empty option", "sqlserver://sa@db", "sqlserver://sa:updated@db?password=", "updated"},
+		{"MySQL query password", "mysql://user:saved@db/app", "mysql://user@db/app?password=p%2B%40+word&timeout=5s", "p+@ word"},
+		{"Postgres query alias", "postgres://user:saved@db/app", "postgres://user@db/app?pwd=updated", "updated"},
+		{"Postgres mixed case", "postgres://user:saved@db/app", "postgres://user@db/app?PassWord=updated", "updated"},
+		{"ClickHouse query alias", "clickhouse://user:saved@db/app", "clickhouse://user@db/app?pass=updated", "updated"},
+		{"ClickHouse blank option and typed password", "clickhouse://user:saved@db/app", "clickhouse://user:updated@db/app?password=", "updated"},
+		{"ClickHouse repeated credential order", "clickhouse://user@db/app?password=&password=later", "clickhouse://user:@db/app?password=", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			merged, err := KeepSecrets(tc.stored, tc.draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Parse(merged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			switch Driver(cfg.SQLDriver) {
+			case DriverMSSQL:
+				c, err := msdsn.Parse(cfg.ConnStr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = c.Password
+			case DriverMySQL:
+				c, err := mysql.ParseDSN(cfg.ConnStr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = c.Passwd
+				if c.Timeout == 0 || c.Params["password"] != "" {
+					t.Error("only the timeout should remain a driver option")
+				}
+			case DriverPostgres:
+				c, err := pq.NewConfig(cfg.ConnStr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = c.Password
+			case DriverClickHouse:
+				c, err := clickhouse.ParseDSN(cfg.ConnStr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = c.Auth.Password
+			default:
+				t.Fatalf("unexpected driver %q", cfg.SQLDriver)
+			}
+			if got != tc.want {
+				t.Error("driver did not receive the expected login password")
+			}
+		})
+	}
+}
+
+func TestKeepSecretsRejectsAmbiguousReplacement(t *testing.T) {
+	for _, draft := range []string{
+		"postgres://alice:one@db/app?password=two",
+		"mysql://alice@db/app?password=one&pwd=two",
+		"mysql://alice@db/app?password=invalid%",
+	} {
+		if got, err := KeepSecrets("postgres://alice:saved@db/app", draft); err == nil || got != "" {
+			t.Error("an ambiguous or malformed password replacement must not be saved")
+		}
 	}
 }
 

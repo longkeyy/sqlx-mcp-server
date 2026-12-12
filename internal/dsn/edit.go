@@ -2,6 +2,7 @@ package dsn
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 )
 
@@ -10,9 +11,11 @@ import (
 // driver splits those the same way, so neither function guesses.
 var ErrUnshowable = errors.New("dsn: cannot take this DSN apart safely")
 
-// passwordKeys are the query parameters that carry the same password as the
-// userinfo. They and the userinfo password count as one credential: a DSN that
-// gives any of them gives the password.
+// ErrInvalidPassword means an edit supplied conflicting or malformed login credentials.
+var ErrInvalidPassword = errors.New("supply one URL-encoded password in the URL or its query")
+
+// passwordKeys are aliases accepted by the edit API for one login password.
+// Not all drivers accept these aliases directly.
 var passwordKeys = map[string]bool{"password": true, "passwd": true, "pass": true, "pwd": true}
 
 // parts is a URL-style DSN cut the way net/url cuts it, each piece kept exactly
@@ -86,42 +89,81 @@ func KeepSecrets(stored, next string) (string, error) {
 		return "", err
 	}
 
-	given := map[string]bool{"password": n.password() != ""}
-	for _, pair := range n.query {
-		if name := credential(pair); name != "" && value(pair) != "" {
-			given[name] = true
-		}
+	driver := sqlDriver(next)
+	given, err := n.editedCredentials(driver)
+	if err != nil {
+		return "", err
+	}
+	if !given["password"] && s.password() != "" {
+		n.userinfo, n.hasUser = n.user()+":"+s.password(), true
 	}
 	carried := map[string]bool{}
-	password := ""
-	if !given["password"] && s.password() != "" {
-		password = s.password()
-		carried["password"] = true
-	}
-	var pairs []string
-	if driver := sqlDriver(stored); driver != "" && driver == sqlDriver(next) {
+	if driver != "" && driver == sqlDriver(stored) {
 		for _, pair := range s.query {
-			if name := credential(pair); name != "" && value(pair) != "" && !given[name] {
-				pairs = append(pairs, pair)
+			if name := credential(pair); name != "" && !given[name] && value(pair) != "" {
 				carried[name] = true
 			}
 		}
 	}
-	if len(carried) == 0 {
-		return next, nil
-	}
 
-	query := make([]string, 0, len(n.query)+len(pairs))
+	// Drop blank placeholders in the edit, not in the saved value: a driver
+	// may use the first of several stored parameters even when it is empty.
+	given["password"] = given["password"] || n.password() != ""
+	query := n.query[:0]
 	for _, pair := range n.query {
-		if !carried[credential(pair)] {
+		name := credential(pair)
+		if value(pair) == "" && (carried[name] || given[name]) {
+			continue
+		}
+		query = append(query, pair)
+	}
+	for _, pair := range s.query {
+		if carried[credential(pair)] {
 			query = append(query, pair)
 		}
 	}
-	n.query = append(query, pairs...)
-	if password != "" {
-		n.userinfo, n.hasUser = n.user()+":"+password, true
+	n.query = query
+	// SQL Server treats even the empty colon in user:@host as a password
+	// and rejects a second one supplied in the query.
+	if driver == string(DriverMSSQL) && n.password() == "" {
+		n.userinfo = n.user()
 	}
 	return n.String(), nil
+}
+
+// editedCredentials puts a newly supplied password where the destination
+// driver reads it. Stored parameters are never reinterpreted as new input.
+func (p *parts) editedCredentials(driver string) (map[string]bool, error) {
+	given := map[string]bool{"password": p.password() != ""}
+	query := p.query[:0]
+	for _, pair := range p.query {
+		name := credential(pair)
+		if name == "" || value(pair) == "" {
+			query = append(query, pair)
+			continue
+		}
+		if name == "password" {
+			key, raw, _ := strings.Cut(pair, "=")
+			password, err := url.QueryUnescape(raw)
+			if err != nil || given[name] {
+				return nil, ErrInvalidPassword
+			}
+			if driver == string(DriverMySQL) {
+				// MySQL reads passwords only from userinfo. Escape just the
+				// password; the username is already encoded.
+				p.userinfo, p.hasUser = p.user()+url.UserPassword("", password).String(), true
+				given[name] = true
+				continue
+			}
+			if decoded, _ := url.QueryUnescape(key); decoded != "password" {
+				pair = "password=" + raw
+			}
+		}
+		given[name] = true
+		query = append(query, pair)
+	}
+	p.query = query
+	return given, nil
 }
 
 func split(raw string) (parts, error) {

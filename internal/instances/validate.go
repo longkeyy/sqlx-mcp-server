@@ -191,6 +191,9 @@ func parsePatch(pathID string, req patchRequest) (instancePatch, error) {
 // hint, the way around it. Neither DSN is echoed in the error.
 func keepSecrets(stored, next, hint string) (string, error) {
 	merged, err := dsn.KeepSecrets(stored, next)
+	if err == dsn.ErrInvalidPassword {
+		return "", invalidf("%s", err)
+	}
 	if err != nil {
 		return "", invalidf("dsn cannot be combined with the saved credentials; %s", hint)
 	}

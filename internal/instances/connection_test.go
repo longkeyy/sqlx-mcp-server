@@ -229,6 +229,25 @@ func TestPatchKeepSecretsComparesTheCompletedDSN(t *testing.T) {
 	}
 }
 
+func TestAmbiguousEditDoesNotReplaceSavedPassword(t *testing.T) {
+	m, _ := openTestManager(t)
+	const stored = "postgres://user:saved@db/app"
+	mustCreate(t, m, "alpha", stored)
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPatch, "/api/instances/alpha", `{"dsn":"postgres://user:one@db/app?pwd=two","keep_secrets":true}`},
+		{http.MethodPost, "/api/instances/alpha/connection/test", `{"dsn":"postgres://user:one@db/app?pwd=two"}`},
+	} {
+		rec := request(t, m, tc.method, tc.path, tc.body, nil)
+		assertJSONError(t, rec, http.StatusBadRequest)
+		if !strings.Contains(rec.Body.String(), "one URL-encoded password") {
+			t.Errorf("%s should explain how to give one password", tc.method)
+		}
+		if storedDSN(t, m, "alpha") != stored {
+			t.Error("a refused edit replaced the saved password")
+		}
+	}
+}
+
 func TestPatchKeepSecretsRefusals(t *testing.T) {
 	long := strings.Repeat("p", 4000)
 	for _, tc := range []struct {
