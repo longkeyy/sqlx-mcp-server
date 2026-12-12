@@ -124,6 +124,12 @@ func TestHTTPResponsesNeverContainSecrets(t *testing.T) {
 	checkNoSecret(t, "list", rec.Body.String(), password)
 	checkNoSecret(t, "list", rec.Body.String(), "postgres://")
 
+	rec = request(t, m, http.MethodGet, "/api/instances/alpha/connection", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("connection status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	checkNoSecret(t, "connection", rec.Body.String(), password)
+
 	rec = request(t, m, http.MethodPatch, "/api/instances/alpha", `{"memo":"changed"}`, nil)
 	checkNoSecret(t, "patch", rec.Body.String(), password)
 
