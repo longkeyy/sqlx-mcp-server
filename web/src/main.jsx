@@ -151,7 +151,8 @@ function App() {
       return next;
     });
   }
-  async function testInstance(id) {
+  async function testInstance(instance) {
+    const id = instance.id;
     if (testTurns.current.has(id)) return;
     const turn = {};
     testTurns.current.set(id, turn);
@@ -159,7 +160,10 @@ function App() {
     try {
       const result = await api("/instances/" + encodeURIComponent(id) + "/test", "POST");
       if (testTurns.current.get(id) === turn)
-        ST((s) => ({ ...s, [id]: result }));
+        ST((s) => ({
+          ...s,
+          [id]: instance.source === "external" ? { ...result, latency_ms: undefined } : result,
+        }));
     } catch (e) {
       if (testTurns.current.get(id) !== turn || e instanceof SignedOut) return;
       ST((s) => ({ ...s, [id]: { ok: false, error: e.message } }));
@@ -439,7 +443,7 @@ function App() {
                     icon={<TestIcon />}
                     loading={!!status[i.id]?.pending}
                     disabled={!!status[i.id]?.pending}
-                    onClick={() => run(() => testInstance(i.id))}
+                    onClick={() => run(() => testInstance(i))}
                   />
                   <IconButton
                     data-testid="instance-browse"

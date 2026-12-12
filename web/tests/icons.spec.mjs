@@ -668,7 +668,7 @@ test("real PostgreSQL structure works without table SELECT permission", async ({
   const row = page.getByTestId("instance-row-meta");
   await expect(row).toBeVisible();
   await row.getByTestId("instance-test").click();
-  await expect(row.getByTestId("instance-status")).toContainText("Connected");
+  await expect(row.getByTestId("instance-status")).toHaveText("Connected");
   await row.getByTestId("instance-browse").click();
   await page.getByTestId("table-row-items").filter({ hasText: "sales.items" }).click();
   await expect(page.getByTestId("table-columns")).toContainText("sales_id");
