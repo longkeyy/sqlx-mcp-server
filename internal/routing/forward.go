@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	sqlmcp "github.com/longkeyy/sqlx-mcp-server/internal/server"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -48,7 +49,13 @@ func (r *Router) CallMetadata(ctx context.Context, id, name string, arguments ma
 	if name != "list_objects" && name != "describe_object" {
 		return nil, fmt.Errorf("metadata tool is not allowed")
 	}
-	return r.forwardInstance(ctx, id, name, arguments)
+	var diagnostic error
+	ctx = sqlmcp.WithMetadataDiagnostics(ctx, func(err error) { diagnostic = err })
+	result, err := r.forwardInstance(ctx, id, name, arguments)
+	if diagnostic != nil {
+		return nil, diagnostic
+	}
+	return result, err
 }
 
 func (r *Router) forwardInstance(ctx context.Context, id, name string, arguments map[string]any) (*mcp.CallToolResult, error) {

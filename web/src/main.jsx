@@ -25,7 +25,7 @@ import {
   WritesIcon,
   withIcon,
 } from "./icons.jsx";
-import { statusView } from "./presentation.mjs";
+import { metadataName, statusView } from "./presentation.mjs";
 import { addressIds, scopeRequest, scopeTags } from "./tokenScope.mjs";
 import {
   AuthRequired,
@@ -78,11 +78,12 @@ function InstanceStatus({ instance, tested }) {
   const { kind, label } = statusView(instance, tested);
   const marks = {
     "data-testid": "instance-status",
-    "data-status": tested?.ok ? "success" : "unknown",
+    "data-status": tested?.pending ? "pending" : tested?.ok ? "success" : "unknown",
+    "aria-label": label,
   };
-  if (kind === "error")
+  if (tested || kind === "error")
     return (
-      <span className="instance-failure" {...marks}>
+      <span className="instance-failure" role="status" aria-live="polite" {...marks}>
         <StatusIcon kind={kind} /> {label}
       </span>
     );
@@ -134,6 +135,43 @@ function App() {
   }
   const savingRef = useRef(false);
   const [saving, savingState] = S(false);
+  const metadataTurn = useRef(0);
+  const [metadata, setMetadata] = S({ loading: false, error: "" });
+  function clearMetadata() {
+    metadataTurn.current++;
+    setMetadata({ loading: false, error: "" });
+    CL(null);
+  }
+  const testTurns = useRef(new Map());
+  function discardTest(id) {
+    testTurns.current.delete(id);
+    ST((s) => {
+      const next = { ...s };
+      delete next[id];
+      return next;
+    });
+  }
+  async function testInstance(instance) {
+    const id = instance.id;
+    if (testTurns.current.has(id)) return;
+    const turn = {};
+    testTurns.current.set(id, turn);
+    ST((s) => ({ ...s, [id]: { pending: true } }));
+    try {
+      const result = await api("/instances/" + encodeURIComponent(id) + "/test", "POST");
+      if (testTurns.current.get(id) === turn)
+        ST((s) => ({
+          ...s,
+          [id]: instance.source === "external" ? { ...result, latency_ms: undefined } : result,
+        }));
+    } catch (e) {
+      if (testTurns.current.get(id) !== turn || e instanceof SignedOut) return;
+      ST((s) => ({ ...s, [id]: { ok: false, error: e.message } }));
+      if (e instanceof AuthRequired) throw e;
+    } finally {
+      if (testTurns.current.get(id) === turn) testTurns.current.delete(id);
+    }
+  }
   // A later dialog or navigation supersedes a pending Edit, even if the
   // other dialog has already closed by the time the response arrives.
   const editTurn = useRef(0);
@@ -177,11 +215,12 @@ function App() {
     I([]);
     T([]);
     D("");
+    testTurns.current.clear();
     ST({});
     B(null);
     O([]);
     C("");
-    CL(null);
+    clearMetadata();
     Q(null);
     run(start);
   }
@@ -224,7 +263,7 @@ function App() {
       cancelEditLoad();
       V(location.pathname === "/tokens" ? "tokens" : "instances");
       B(null);
-      CL(null);
+      clearMetadata();
       Q(null);
       F(null);
       X(null);
@@ -237,21 +276,49 @@ function App() {
     cancelEditLoad();
     V(v);
     B(null);
-    CL(null);
+    clearMetadata();
     Q(null);
     history.pushState({}, "", "/" + v);
   }
   async function listing(id, cur = "", group = "") {
+    clearMetadata();
+    const turn = metadataTurn.current;
     const p = new URLSearchParams({ page_size: "1000" });
     if (cur) p.set("cursor", cur);
     if (group) p.set("group_id", group);
-    const d = await api(
-      "/instances/" + encodeURIComponent(id) + "/objects?" + p,
-    );
-    B({ id, group });
-    O(d.objects || []);
-    C(d.next_cursor || "");
-    CL(null);
+    try {
+      const d = await api(
+        "/instances/" + encodeURIComponent(id) + "/objects?" + p,
+      );
+      if (turn !== metadataTurn.current) return;
+      B({ id, group });
+      O(d.objects || []);
+      C(d.next_cursor || "");
+    } catch (e) {
+      if (turn === metadataTurn.current) throw e;
+    }
+  }
+  async function describeObject(o) {
+    if (o.kind === "table_group") return listing(browse.id, "", o.group_id);
+    clearMetadata();
+    const turn = metadataTurn.current;
+    setMetadata({ loading: true, error: "" });
+    try {
+      const d = await api(
+        "/instances/" + encodeURIComponent(browse.id) + "/objects/describe?" +
+        new URLSearchParams({
+          object_name: metadataName(o),
+          object_type: o.type || "table",
+        }),
+      );
+      if (turn !== metadataTurn.current) return;
+      CL(d);
+      setMetadata({ loading: false, error: "" });
+    } catch (e) {
+      if (turn !== metadataTurn.current || e instanceof SignedOut) return;
+      setMetadata({ loading: false, error: e.message });
+      if (e instanceof AuthRequired) throw e;
+    }
   }
   return (
     <main>
@@ -374,15 +441,9 @@ function App() {
                     data-testid="instance-test"
                     label="Test connection"
                     icon={<TestIcon />}
-                    onClick={() =>
-                      run(async () => {
-                        const r = await api(
-                          "/instances/" + i.id + "/test",
-                          "POST",
-                        );
-                        ST((s) => ({ ...s, [i.id]: r }));
-                      })
-                    }
+                    loading={!!status[i.id]?.pending}
+                    disabled={!!status[i.id]?.pending}
+                    onClick={() => run(() => testInstance(i))}
                   />
                   <IconButton
                     data-testid="instance-browse"
@@ -419,25 +480,7 @@ function App() {
                   key={n}
                   data-testid={"table-row-" + o.name}
                   icon={<ObjectIcon kind={o.kind} type={o.type} />}
-                  onClick={() =>
-                    run(async () => {
-                      if (o.kind === "table_group")
-                        return listing(browse.id, "", o.group_id);
-                      CL(
-                        await api(
-                          "/instances/" +
-                            browse.id +
-                            "/objects/describe?" +
-                            new URLSearchParams({
-                              object_name: o.schema
-                                ? `${o.schema}.${o.name}`
-                                : o.name,
-                              object_type: o.type || "table",
-                            }),
-                        ),
-                      );
-                    })
-                  }
+                  onClick={() => run(() => describeObject(o))}
                 >
                   {o.kind === "table_group"
                     ? o.prefix + " (possible shards: " + o.member_count + ")"
@@ -455,6 +498,12 @@ function App() {
                     run(() => listing(browse.id, cursor, browse.group))
                   }
                 />
+              )}
+              {metadata.loading && (
+                <p data-testid="metadata-progress" role="status">Loading metadata…</p>
+              )}
+              {metadata.error && (
+                <Alert data-testid="metadata-error" type="error" showIcon message={metadata.error} />
               )}
               {columns && (
                 <pre data-testid="table-columns">
@@ -576,6 +625,13 @@ function App() {
                 } else {
                   const { path, method, body } = saveRequest(form);
                   await api(path, method, body);
+                  if (form.edit && isDirty(form)) {
+                    discardTest(form.id);
+                    if (browse?.id === form.id) {
+                      clearMetadata();
+                      B(null);
+                    }
+                  }
                 }
                 F(null);
                 await load();
@@ -694,8 +750,10 @@ function App() {
             onClick={() =>
               run(async () => {
                 await api(del.path, "DELETE");
+                if (del.instance) discardTest(del.path.split("/").pop());
                 X(null);
                 Q(null);
+                clearMetadata();
                 B(null);
                 await load();
               })

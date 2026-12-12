@@ -544,7 +544,7 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 			WHERE TABLE_SCHEMA = COALESCE(NULLIF(?, ''), DATABASE()) AND TABLE_NAME = ?
 			ORDER BY ORDINAL_POSITION`, obj.Schema, obj.Name)
 		if err != nil {
-			return response, fmt.Errorf("failed to get table definition: %v", err)
+			return response, fmt.Errorf("failed to get table definition: %w", err)
 		}
 		defer rows.Close()
 		columns, err := parseSQLRows(rows)
@@ -554,13 +554,25 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 		response.Columns = columns
 
 	case dsn.DriverPostgres, dsn.DriverCockroach, dsn.DriverGreenplum, dsn.DriverOpenGauss, dsn.DriverMogDB:
+		// PostgreSQL exposes structure through its catalogs without granting
+		// access to table data. information_schema.columns filters by data
+		// privileges and can hide every column of a table listed by pg_tables.
 		rows, err := a.db.QueryContext(ctx, `
-			SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS default_value
-			FROM information_schema.columns
-			WHERE table_schema = COALESCE(NULLIF($1, ''), 'public') AND table_name = $2
-			ORDER BY ordinal_position`, obj.Schema, obj.Name)
+			SELECT a.attname AS name,
+			       pg_catalog.format_type(a.atttypid, a.atttypmod) AS type,
+			       CASE WHEN a.attnotnull OR t.typnotnull THEN 'NO' ELSE 'YES' END AS nullable,
+			       CASE WHEN a.attgenerated = '' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) END AS default_value
+			FROM pg_catalog.pg_attribute a
+			JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+			JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+			WHERE n.nspname = COALESCE(NULLIF($1, ''), 'public') AND c.relname = $2
+			  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+			  AND a.attnum > 0 AND NOT a.attisdropped
+			ORDER BY a.attnum`, obj.Schema, obj.Name)
 		if err != nil {
-			return response, fmt.Errorf("failed to get table definition: %v", err)
+			return response, fmt.Errorf("failed to get table definition: %w", err)
 		}
 		defer rows.Close()
 		columns, err := parseSQLRows(rows)
@@ -572,7 +584,7 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 	case dsn.DriverSQLite:
 		rows, err := a.db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, quoteSQLiteIdentifier(obj.Name)))
 		if err != nil {
-			return response, fmt.Errorf("failed to get table definition: %v", err)
+			return response, fmt.Errorf("failed to get table definition: %w", err)
 		}
 		defer rows.Close()
 		columns, err := parseSQLRows(rows)
@@ -588,7 +600,7 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 			WHERE database = if(? = '', currentDatabase(), ?) AND table = ?
 			ORDER BY position`, obj.Schema, obj.Schema, obj.Name)
 		if err != nil {
-			return response, fmt.Errorf("failed to get table definition: %v", err)
+			return response, fmt.Errorf("failed to get table definition: %w", err)
 		}
 		defer rows.Close()
 		columns, err := parseSQLRows(rows)
@@ -604,7 +616,7 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 			WHERE TABLE_SCHEMA = COALESCE(NULLIF(@p1, ''), SCHEMA_NAME()) AND TABLE_NAME = @p2
 			ORDER BY ORDINAL_POSITION`, obj.Schema, obj.Name)
 		if err != nil {
-			return response, fmt.Errorf("failed to get table definition: %v", err)
+			return response, fmt.Errorf("failed to get table definition: %w", err)
 		}
 		defer rows.Close()
 		columns, err := parseSQLRows(rows)
@@ -615,7 +627,7 @@ func (a *AppServer) getTableDefinition(ctx context.Context, objectName string) (
 	}
 
 	if len(response.Columns) == 0 {
-		return response, fmt.Errorf("table '%s' not found", objectName)
+		return response, fmt.Errorf("table '%s' not found: %w", objectName, ErrMetadataInvisible)
 	}
 
 	response.Indexes = a.getIndexInfo(ctx, obj)
@@ -981,21 +993,48 @@ func stripSQLStringLiterals(sqlStmt string) string {
 }
 
 func parseQualifiedObjectName(input string) qualifiedObjectName {
-	parts := strings.Split(strings.TrimSpace(input), ".")
+	input = strings.TrimSpace(input)
+	var parts []string
+	start := 0
+	var quote byte
+	for i := 0; i < len(input); i++ {
+		ch := input[i]
+		if quote != 0 {
+			if ch == quote {
+				if i+1 < len(input) && input[i+1] == quote {
+					i++
+				} else {
+					quote = 0
+				}
+			}
+			continue
+		}
+		switch ch {
+		case '"', '`':
+			quote = ch
+		case '[':
+			quote = ']'
+		case '.':
+			parts = append(parts, trimIdentifierQuotes(input[start:i]))
+			start = i + 1
+		}
+	}
+	parts = append(parts, trimIdentifierQuotes(input[start:]))
 	if len(parts) == 1 {
-		return qualifiedObjectName{Name: trimIdentifierQuotes(parts[0])}
+		return qualifiedObjectName{Name: parts[0]}
 	}
-	return qualifiedObjectName{
-		Schema: trimIdentifierQuotes(parts[len(parts)-2]),
-		Name:   trimIdentifierQuotes(parts[len(parts)-1]),
-	}
+	return qualifiedObjectName{Schema: parts[len(parts)-2], Name: parts[len(parts)-1]}
 }
 
 func trimIdentifierQuotes(input string) string {
 	input = strings.TrimSpace(input)
-	input = strings.Trim(input, "`")
-	input = strings.Trim(input, `"`)
-	input = strings.Trim(input, `[]`)
+	if len(input) < 2 {
+		return input
+	}
+	open, close := input[0], input[len(input)-1]
+	if open == '"' && close == '"' || open == '`' && close == '`' || open == '[' && close == ']' {
+		return strings.ReplaceAll(input[1:len(input)-1], string([]byte{close, close}), string(close))
+	}
 	return input
 }
 

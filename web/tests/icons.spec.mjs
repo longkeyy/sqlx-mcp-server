@@ -532,6 +532,37 @@ test("connection state is an icon that says what it means", async ({ page }) => 
   await expect(mark("down")).toContainText(refused);
 });
 
+test("list connection tests show progress, duration, retries and HTTP failures", async ({ page }) => {
+  await open(page);
+  let release;
+  let calls = 0;
+  await page.route("**/api/instances/app/test", async (route) => {
+    calls++;
+    if (calls < 3) {
+      await new Promise((resolve) => { release = resolve; });
+      await route.fulfill({ json: { ok: true, latency_ms: 12 } });
+    } else {
+      await route.fulfill({ status: 503, json: { error: "Test service unavailable" } });
+    }
+  });
+  const row = page.getByTestId("instance-row-app");
+  const button = row.getByTestId("instance-test");
+  const result = row.getByTestId("instance-status");
+  for (let n = 1; n <= 2; n++) {
+    await button.click();
+    await expect(result).toContainText("Testing…");
+    await expect(button).toBeDisabled();
+    await expect(page.getByTestId("instance-row-down").getByTestId("instance-test")).toBeEnabled();
+    await expect.poll(() => calls).toBe(n);
+    release();
+    await expect(result).toContainText("Connected · 12 ms");
+    await expect(button).toBeEnabled();
+  }
+  await button.click();
+  await expect(result).toContainText("Test service unavailable");
+  await expect(button).toBeEnabled();
+});
+
 test("a filled star marks the default instance", async ({ page }) => {
   await open(page);
   const row = (id) => page.getByTestId("instance-row-" + id);
@@ -593,6 +624,59 @@ test("the schema listing marks each object and pages with an icon", async ({
   await expect(page.getByTestId("table-row-users")).toContainText("users");
   await expect(page.getByTestId("table-row-active_users")).toContainText("active_users");
   await expectIconButton(page, page.getByTestId("table-next"), "Next page");
+});
+
+test("table details clear old columns and ignore a superseded failure", async ({ page }) => {
+  await open(page);
+  let release;
+  await page.route("**/api/instances/app/objects/describe?*", async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get("object_name") === "users") {
+      await route.fulfill({ json: { object: { name: "users" }, columns: [{ name: "user_id" }] } });
+    } else {
+      await new Promise((resolve) => { release = resolve; });
+      await route.fulfill({ status: 400, json: { error: "Cannot read view metadata" } });
+    }
+  });
+  await page.getByTestId("instance-row-app").getByTestId("instance-browse").click();
+  await page.getByTestId("table-row-users").click();
+  await expect(page.getByTestId("table-columns")).toContainText("user_id");
+  await page.getByTestId("table-row-active_users").click();
+  await expect(page.getByTestId("metadata-progress")).toBeVisible();
+  await expect(page.getByTestId("table-columns")).toHaveCount(0);
+  await expect.poll(() => !!release).toBe(true);
+  await page.getByTestId("table-row-users").click();
+  await expect(page.getByTestId("table-columns")).toContainText("user_id");
+  const old = page.waitForResponse((r) => r.url().includes("object_name=active_users"));
+  release();
+  await (await old).finished();
+  await expect(page.getByTestId("metadata-error")).toHaveCount(0);
+  await expect(page.getByTestId("table-columns")).toContainText("user_id");
+  release = null;
+  await page.getByTestId("table-row-active_users").click();
+  await expect.poll(() => !!release).toBe(true);
+  release();
+  await expect(page.getByTestId("metadata-error")).toContainText("Cannot read view metadata");
+  await expect(page.getByTestId("table-columns")).toHaveCount(0);
+});
+
+test("real PostgreSQL structure works without table SELECT permission", async ({ page }) => {
+  const token = process.env.ADMIN_TOKEN;
+  if (!token) throw Error("ADMIN_TOKEN is required for the local backend");
+  await page.addInitScript((value) => localStorage.setItem("sqlx-admin-token", value), token);
+  await page.goto(process.env.BASE_URL);
+  const row = page.getByTestId("instance-row-meta");
+  await expect(row).toBeVisible();
+  await row.getByTestId("instance-test").click();
+  await expect(row.getByTestId("instance-status")).toHaveText("Connected");
+  await row.getByTestId("instance-browse").click();
+  await page.getByTestId("table-row-items").filter({ hasText: "sales.items" }).click();
+  await expect(page.getByTestId("table-columns")).toContainText("sales_id");
+  await page.getByTestId("table-row-Report.Items").click();
+  await expect(page.getByTestId("table-columns")).toContainText("report_id");
+  await page.getByTestId("table-row-summary").click();
+  await expect(page.getByTestId("table-columns")).toContainText("definition");
+  await expect(page.getByTestId("metadata-error")).toHaveCount(0);
 });
 
 test("token rows keep their words and get icon buttons", async ({ page }) => {
