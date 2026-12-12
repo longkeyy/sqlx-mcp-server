@@ -252,6 +252,81 @@ test("Enter on a focused icon button acts, and the tooltip stays with the focus"
   await expectShown(page, "Access tokens");
 });
 
+// WCAG 1.4.13: what a hover or a focus shows can be dismissed without moving
+// the pointer or the focus.
+test("Escape hides the tooltip of the focused button and leaves the focus", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  const nav = page.getByTestId("nav-instances");
+  await page.keyboard.press("Tab");
+  await expect(nav).toBeFocused();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+  await expect(nav).toBeFocused();
+  await noTooltip(page, "it stays hidden while the focus stays");
+  // Leaving and coming back by the keyboard shows it again.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(nav).toBeFocused();
+  await expectShown(page, "Instances");
+});
+
+test("Escape hides the tooltip the pointer opened until the pointer comes back", async ({
+  page,
+}) => {
+  await open(page);
+  const edit = page.getByTestId("instance-row-app").getByTestId("instance-edit");
+  await edit.hover();
+  await expectShown(page, "Edit");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Edit")).toBeHidden();
+  // Moving about over the button does not bring it back.
+  const box = await edit.boundingBox();
+  await page.mouse.move(box.x + 3, box.y + 3);
+  await noTooltip(page, "it stays hidden under the pointer");
+  // Leaving and coming back does.
+  await page.mouse.move(0, 0);
+  await edit.hover();
+  await expectShown(page, "Edit");
+});
+
+test("Escape still closes a dialog while the tooltip of a button in it shows", async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByTestId("instance-row-app").getByTestId("instance-delete").click();
+  const dialog = await dialogOpen(page);
+  await page.getByTestId("confirm-delete").hover();
+  await expectShown(page, "Confirm");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(tooltip(page, "Confirm")).toBeHidden();
+});
+
+// Whatever takes Escape for itself, as an open list or a dialog does, keeps the
+// key from going any further. The tooltip has to hear it all the same, or the
+// first Escape would close the list and leave the name showing. The page here
+// is made to do just that, in its body.
+test("Escape hides the tooltip even when something else takes the key", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  await page.evaluate(() =>
+    document.body.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") event.stopPropagation();
+    }),
+  );
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("nav-instances")).toBeFocused();
+  await expectShown(page, "Instances");
+  await page.keyboard.press("Escape");
+  await expect(tooltip(page, "Instances")).toBeHidden();
+});
+
 // antd gives the focus back to the button that opened a dialog once the dialog
 // is closed. A mouse user did not focus that button with the keyboard, the
 // pointer is elsewhere, and nothing would close a tooltip opened by the focus,

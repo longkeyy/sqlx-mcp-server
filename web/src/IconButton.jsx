@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Button, Tooltip } from "antd";
 
 // IconButton is a button that shows only an icon. label is its name for
@@ -14,6 +14,10 @@ import { Button, Tooltip } from "antd";
 // alike, and would leave the name hanging over the page after a mouse user
 // closed a dialog, so the open state is kept here.
 //
+// Escape hides the tooltip without moving the pointer or the focus (WCAG
+// 1.4.13). It stays hidden until the pointer or the focus has left and come
+// back.
+//
 // Which events a disabled button gets is left to the browser. Some give it
 // none, and none to what is around it either, so a tooltip that listens to the
 // button never opens. antd does not cover for this: its Tooltip listens to
@@ -24,6 +28,21 @@ import { Button, Tooltip } from "antd";
 export default function IconButton({ icon, label, onFocus, onBlur, ...props }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const wanted = hovered || focused;
+  useEffect(() => {
+    if (!wanted) {
+      setDismissed(false);
+      return undefined;
+    }
+    const dismiss = (event) => {
+      if (event.key === "Escape") setDismissed(true);
+    };
+    // In the capture phase: a dialog that closes on Escape keeps the key from
+    // reaching anything that listens after it.
+    document.addEventListener("keydown", dismiss, true);
+    return () => document.removeEventListener("keydown", dismiss, true);
+  }, [wanted]);
   if (!label) throw new Error("IconButton needs a label");
   const button = (
     <Button
@@ -43,8 +62,11 @@ export default function IconButton({ icon, label, onFocus, onBlur, ...props }) {
   return (
     <Tooltip
       title={label}
-      open={hovered || focused}
-      onOpenChange={setHovered}
+      open={wanted && !dismissed}
+      onOpenChange={(open) => {
+        setHovered(open);
+        if (open) setDismissed(false);
+      }}
     >
       {props.disabled ? (
         <span className="icon-button-disabled">{button}</span>
