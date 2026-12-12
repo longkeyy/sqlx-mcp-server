@@ -433,6 +433,28 @@ test("the header is icons and marks the current page", async ({ page }) => {
   ).toBeVisible();
 });
 
+// Colour alone cannot be what tells the current page from the others
+// (WCAG 1.4.1): some readers cannot tell the colours apart, and forced colours
+// replace them all. antd's buttons animate every change of style over 0.2 s,
+// so each check retries until the style has arrived.
+test("the current page is marked by more than colour", async ({ page }) => {
+  await open(page);
+  const instancesNav = page.getByTestId("nav-instances"),
+    tokensNav = page.getByTestId("nav-tokens");
+  await expect(instancesNav).toHaveAttribute("aria-current", "page");
+  // A bar along the bottom edge, drawn inside the button so that nothing moves.
+  await expect(instancesNav).toHaveCSS("box-shadow", /inset/);
+  await expect(tokensNav).not.toHaveCSS("box-shadow", /inset/);
+  await tokensNav.click();
+  await expect(tokensNav).toHaveAttribute("aria-current", "page");
+  await expect(tokensNav).toHaveCSS("box-shadow", /inset/);
+  await expect(instancesNav).not.toHaveCSS("box-shadow", /inset/);
+  // Forced colours drop shadows; the thicker border is what stays.
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(tokensNav).toHaveCSS("border-bottom-width", "3px");
+  await expect(instancesNav).toHaveCSS("border-bottom-width", "1px");
+});
+
 test("connection state is an icon that says what it means", async ({ page }) => {
   await open(page);
   const row = (id) => page.getByTestId("instance-row-" + id);

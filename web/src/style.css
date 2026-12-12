@@ -114,6 +114,16 @@ h2 > .anticon:first-child {
   color: #1677ff;
   border-color: #1677ff;
   background: #e6f4ff;
+  /* A bar along the bottom edge, so that colour is not all that sets the
+     current page apart. Drawn inside the button: nothing moves. */
+  box-shadow: inset 0 -3px 0 #1677ff;
+}
+@media (forced-colors: active) {
+  /* Forced colours replace every colour and drop shadows: a thicker border
+     is what is left to show the page. */
+  .ant-btn[aria-current="page"] {
+    border-bottom-width: 3px;
+  }
 }
 /* A disabled button gets no mouse in some browsers, so its tooltip listens to
    this span (see IconButton). The button lets the pointer through to it, and
