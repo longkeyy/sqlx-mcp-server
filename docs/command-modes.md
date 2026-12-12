@@ -298,10 +298,13 @@ outside reaches a running server at once. Whatever is at the path and cannot be
 used counts as a password that is set but cannot be checked: a damaged hash,
 parameters beyond the limits (`t` up to 10, `p` up to 16, `m` from 8 times `p`
 KiB to 256 MiB, a key of 16 to 64 bytes), a directory or another file that is not
-regular, a file over 4 KiB, one that cannot be read. Signing in with the password
-then answers 500 with the reason in the log, and setup stays closed: a broken
-file must not hand the server to whoever arrives first. `ADMIN_TOKEN` still
-signs in, and `admin reset-password` clears the path.
+regular, a file over 4 KiB, one that cannot be read. Signing in then answers 500
+with the reason in the log, and setup stays closed: a broken file must not hand
+the server to whoever arrives first. The 500 is the answer to `ADMIN_TOKEN`
+typed as the password too, because a session is tied to the file and there is
+none it can be tied to; the UI cannot be signed in to until the path is
+cleared. `ADMIN_TOKEN` as a Bearer header goes on opening the API, and
+`admin reset-password` clears the path.
 
 **Routes.** `status`, `setup` and `login` are mounted at their exact paths on
 the outer mux, in front of the guard. `logout` and `password` sit behind it, and
@@ -410,6 +413,12 @@ found as for `serve`: `--data-dir`, then `DATA_DIR`, then `./data`.
   directory is removed an instant before the rename, and a visitor who chose a
   password in that instant would have it replaced, and their session ended, by
   yours.
+- Run it as the user the server runs as. The file it makes belongs to whoever
+  made it and is private to that user (mode `0600`), so a file made by `root`
+  with `sudo` cannot be read by a server that runs as someone else: sign-ins
+  then answer 500, setup stays closed, and the log names this command. In a
+  container, `docker compose exec` runs it as the container's user, which is the
+  server's.
 - It prints the absolute path of the file it looked at, and whether anything was
   there, so that a mistyped `--data-dir` does not pass for a success. Results go
   to stdout and errors to stderr as `Error: ...`; the exit codes are in the
@@ -435,7 +444,7 @@ session ends at its next request.
 | Missing or invalid admin credential | 401 on `/api/...` |
 | Wrong password at `/api/admin/login` | 401; 429 with `Retry-After` once the client has failed five times |
 | More passwords being checked than the server queues | 503 with `Retry-After: 1` |
-| Damaged password file, or anything else at its path | 500 at `login` and `password`; setup stays closed; `ADMIN_TOKEN` still signs in |
+| Damaged password file, or anything else at its path | 500 at `login`, a typed `ADMIN_TOKEN` included, and at `password`; setup stays closed; `ADMIN_TOKEN` as a Bearer header still works |
 | `Host` not accepted at `/api/admin/setup` (see [Admin password](#admin-password)) | 403 |
 | Any of the above | `/healthz` → 200 |
 

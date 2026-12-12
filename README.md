@@ -415,7 +415,9 @@ UI asks for it to sign in.
   In the container, add `-T` to `docker compose exec` when the password comes
   from a pipe. The command never creates the data directory, and prints the
   path of the file it changed, so a mistyped `--data-dir` does not pass for a
-  success.
+  success. Run it as the user the server runs as: the file is private to
+  whoever makes it, so one made with `sudo` by another user is a file the
+  server cannot read.
 
 ### ADMIN_TOKEN
 

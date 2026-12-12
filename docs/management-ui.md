@@ -51,7 +51,7 @@ and every answer is `{"error": "..."}` on failure.
 |---|---|
 | `GET /api/admin/status` | `{"state": "setup" or "ready", "password": bool}` |
 | `POST /api/admin/setup` `{"password"}` | 201 `{"token", "expires_at"}`, or 409 once a password or `ADMIN_TOKEN` exists |
-| `POST /api/admin/login` `{"password"}` | 200 `{"token", "expires_at"}`; 401 wrong; 429 with `Retry-After` while the address waits; `ADMIN_TOKEN` also works as the password |
+| `POST /api/admin/login` `{"password"}` | 200 `{"token", "expires_at"}`; 401 wrong; 429 with `Retry-After` while the address waits; `ADMIN_TOKEN` also works as the password; 500 when the stored password cannot be used, whatever is typed |
 | `POST /api/admin/logout` | 204; ends the session that sent it |
 | `POST /api/admin/password` `{"current", "new"}` | 200 with a new session; 403 for a wrong current password |
 
