@@ -327,6 +327,27 @@ test("Escape hides the tooltip even when something else takes the key", async ({
   await expect(tooltip(page, "Instances")).toBeHidden();
 });
 
+// A browser from before :focus-visible refuses the selector. The button's own
+// focus handler must not be the casualty, and the keyboard user still gets the
+// name.
+test("a browser that cannot tell :focus-visible still shows the tooltip on focus", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const matches = Element.prototype.matches;
+    Element.prototype.matches = function (selector) {
+      if (selector === ":focus-visible")
+        throw new SyntaxError(`'${selector}' is not a valid selector`);
+      return matches.apply(this, arguments);
+    };
+  });
+  await open(page);
+  await expect(page.getByTestId("instance-row-app")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("nav-instances")).toBeFocused();
+  await expectShown(page, "Instances");
+});
+
 // antd gives the focus back to the button that opened a dialog once the dialog
 // is closed. A mouse user did not focus that button with the keyboard, the
 // pointer is elsewhere, and nothing would close a tooltip opened by the focus,

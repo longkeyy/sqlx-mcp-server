@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Button, Tooltip } from "antd";
+import { focusIsVisible } from "./focusVisible.mjs";
 
 // IconButton is a button that shows only an icon. label is its name for
 // screen readers (aria-label) and, for everyone else, a tooltip. A button
@@ -50,7 +51,7 @@ export default function IconButton({ icon, label, onFocus, onBlur, ...props }) {
       icon={icon}
       {...props}
       onFocus={(event) => {
-        setFocused(event.target.matches(":focus-visible"));
+        setFocused(focusIsVisible(event.target));
         onFocus?.(event);
       }}
       onBlur={(event) => {
